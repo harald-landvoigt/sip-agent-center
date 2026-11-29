@@ -1,5 +1,6 @@
 package com.landvoigtit.ai;
 
+import com.landvoigtit.ai.mistral.MistralVoicePipeline;
 import com.landvoigtit.config.VoiceGatewayConfig;
 import com.landvoigtit.session.CallSession;
 import io.vertx.core.Vertx;
@@ -27,6 +28,7 @@ public class AiVoicePipelineFactory {
 
         return switch (provider) {
             case "openai-realtime", "openai" -> new OpenAiRealtimeVoicePipeline(vertx, config);
+            case "mistral" -> new MistralVoicePipeline(vertx, config);
             case "echo" -> new EchoAiVoicePipeline();
             default -> {
                 LOG.warnf("[%s] Unknown AI provider '%s', defaulting to Echo pipeline", callSession.getCallId(), provider);

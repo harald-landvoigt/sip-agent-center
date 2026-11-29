@@ -74,7 +74,18 @@ All Java code in this repository must strictly adhere to the following rules:
 
 ---
 
-## 3. Verification & Testing
+## 3. Architecture Decision Records (ADRs)
+
+Significant architectural decisions are recorded as immutable Markdown files in `docs/adr/` using the MADR minimal template (`docs/adr/template.md`) and indexed in `docs/adr/README.md`.
+
+### 3.1 Mandatory ADR Practices
+- **Consult before changing**: Before proposing structural changes (protocols, concurrency/pacing, AI pipelines, prompt/RAG boundaries, or external dependencies), read the relevant ADRs in `docs/adr/`.
+- **Record new decisions**: Create a new sequential ADR (`docs/adr/NNNN-short-kebab-case-title.md`) whenever introducing a new external dependency, changing SIP/RTP/concurrency architecture, adding an AI provider, or modifying core abstractions.
+- **Supersede, never rewrite**: Accepted ADRs are append-only historical records. To change a past decision, create a new ADR with `Supersedes: ADR-XXXX`, mark the old ADR's status as `Superseded by ADR-NNNN`, and update `docs/adr/README.md`.
+
+---
+
+## 4. Verification & Testing
 
 Before completing any task, ensure:
 1. All unit tests pass: `./mvnw test`

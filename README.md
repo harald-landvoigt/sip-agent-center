@@ -5,7 +5,7 @@
 [![Protocol](https://img.shields.io/badge/Signaling-SIP%20(RFC%203261)-green.svg)](https://datatracker.ietf.org/doc/html/rfc3261)
 [![Media](https://img.shields.io/badge/Media-RTP%20(RFC%203550)%20%7C%20G.711-blueviolet.svg)](https://datatracker.ietf.org/doc/html/rfc3550)
 
-A high-performance, native Quarkus voice gateway that connects a **Grandstream HT-813 Analog Telephone Adapter (FXS/FXO)** directly to real-time AI voice agents (OpenAI Realtime WebSocket API or local loopback/echo). 
+A high-performance, native Quarkus voice gateway that connects a **Grandstream HT-813 Analog Telephone Adapter (FXS/FXO)** directly to real-time AI voice agents (**Mistral AI Realtime STT/LLM/TTS**, OpenAI Realtime WebSocket API, or local loopback/echo). 
 
 **No external PBX (like Asterisk or FreePBX) is required.** SIP signaling and bidirectional RTP media streams terminate natively inside Quarkus using reactive Vert.x UDP sockets.
 
@@ -40,7 +40,7 @@ For the in-depth architectural specification, sequence diagrams, and detailed te
 
 ### 3. Audio DSP & Voice Activity Detection (`com.landvoigtit.audio`)
 - **ITU-T G.711 Transcoder**: Precomputed lookup-table encoding/decoding between 8kHz G.711 (PCMA/PCMU) and 16-bit linear PCM (`320 bytes / 160 samples per 20ms`).
-- **PCM Resampling Engine**: High-fidelity linear interpolation resampler bridging 8kHz telephony PCM with 16kHz/24kHz AI speech models.
+- **PCM Resampling & Stream Codec (`PcmResampler`, `PcmCodec`)**: Linear interpolation upsampling (`8kHz` $\rightarrow$ `16kHz`) and box-averaging integer decimation (`24kHz` $\rightarrow$ `8kHz`) to suppress aliasing, paired with chunk-boundary-safe streaming codecs for both `pcm_s16le` (STT input) and `pcm_f32le` (Mistral TTS output).
 - **Voice Activity Detector (VAD)**:
   - Frame-by-frame RMS energy calculation on 20ms PCM audio.
   - State tracking: `SILENCE` $\rightarrow$ `SPEECH_STARTED` $\rightarrow$ `SPEECH_ACTIVE` $\rightarrow$ `SPEECH_ENDED`.
@@ -54,6 +54,10 @@ For the in-depth architectural specification, sequence diagrams, and detailed te
   - Offline, zero-credential test mode for validating ATA audio quality, mic/speaker levels, and VAD.
   - Generates an audible C5/E5 two-tone chime upon call answer.
   - Records caller speech bursts and echoes them back over RTP.
+- **Mistral AI Realtime Cascaded Pipeline (`com.landvoigtit.ai.mistral`)**:
+  - **VAD-Gated Realtime STT (`MistralRealtimeSttSession`)**: Pre-warmed WebSocket to `wss://api.mistral.ai/v1/audio/transcriptions/realtime` (`voxtral-mini-transcribe-realtime-3`, `16kHz pcm_s16le`, default language `de`). Streams audio only while local VAD detects speech (`$0` billed during silence).
+  - **Streaming Chat LLM (`MistralChatStreamClient`)**: Non-blocking SSE streaming against `POST /v1/chat/completions` (`mistral-small-latest`) with bounded per-call conversation history and static additional prompt context (`MistralPromptComposer`, designed as the seam for future RAG integration).
+  - **Realtime TTS (`MistralRealtimeTtsSession`)**: Persistent WebSocket to `wss://api.mistral.ai/v1/audio/speech/realtime?model=voxtral-mini-tts-3-0` (configures `voice_id` default `voice_481` *Heidi* and `response_format: "pcm"`, with `4 MB`/`8 MB` Vert.x WebSocket frame/message limits for multi-second streaming deltas). Speaks a configurable initial German TTS greeting upon call pickup, pipes LLM token deltas live (`input_text.append` `"text"`), decodes `24kHz` mono `pcm_f32le` to `8kHz` telephony PCM, automatically reconnects on unexpected socket closure, and resets cleanly on caller barge-in.
 - **OpenAI Realtime WebSocket Pipeline (`OpenAiRealtimeVoicePipeline`)**:
   - Full-duplex WebSocket client (`wss://api.openai.com/v1/realtime`) using native `g711_alaw` and `g711_ulaw` formats (zero transcoding loss).
   - Streams caller audio in real-time (`input_audio_buffer.append`).
@@ -76,7 +80,9 @@ For the in-depth architectural specification, sequence diagrams, and detailed te
 .
 ├── ARCHITECTURE.md                  # Comprehensive architectural specification & HT-813 setup guide
 ├── README.md                        # Project overview & feature matrix
-├── AGENTS.md                        # Development guidelines & Java best practice ruleset
+├── AGENTS.md                        # Development guidelines, Java ruleset & ADR governance
+├── docs/
+│   └── adr/                         # Architecture Decision Records (0001..0006, MADR format)
 ├── pom.xml                          # Maven configuration (Quarkus 3.40.1.1, Java 21)
 ├── src/main/java/com/landvoigtit/
 │   ├── config/
@@ -92,7 +98,8 @@ For the in-depth architectural specification, sequence diagrams, and detailed te
 │   │   └── RtpEndpointSession.java          # Per-call UDP session + 20ms driftless pacer
 │   ├── audio/
 │   │   ├── G711Codec.java                   # ITU-T G.711 PCMA/PCMU <-> PCM16 transcoders
-│   │   ├── PcmResampler.java                # 8kHz <-> 16kHz/24kHz linear resampler
+│   │   ├── PcmCodec.java                    # pcm_s16le & pcm_f32le streaming codecs
+│   │   ├── PcmResampler.java                # 8kHz <-> 16kHz/24kHz resampler & decimator
 │   │   └── VoiceActivityDetector.java       # Energy-based VAD & barge-in detector
 │   ├── session/
 │   │   ├── CallSession.java                 # Active call coordinator & audio router
@@ -101,7 +108,15 @@ For the in-depth architectural specification, sequence diagrams, and detailed te
 │   │   ├── AiVoiceSession.java              # Streaming AI pipeline interface
 │   │   ├── AiVoicePipelineFactory.java      # Pipeline provider selector
 │   │   ├── EchoAiVoicePipeline.java         # Loopback test responder with chime
-│   │   └── OpenAiRealtimeVoicePipeline.java # OpenAI Realtime WebSocket client
+│   │   ├── OpenAiRealtimeVoicePipeline.java # OpenAI Realtime WebSocket client
+│   │   └── mistral/
+│   │       ├── ChatMessage.java             # Immutable chat turn record
+│   │       ├── MistralChatStreamClient.java # Non-blocking Chat Completions SSE client
+│   │       ├── MistralPromptComposer.java   # Spoken system prompt + static context seam
+│   │       ├── MistralRealtimeSttSession.java # Pre-warmed VAD-gated STT WebSocket
+│   │       ├── MistralRealtimeTtsSession.java # Persistent Realtime TTS WebSocket
+│   │       ├── MistralUriHelper.java        # HTTP/WebSocket endpoint resolver
+│   │       └── MistralVoicePipeline.java    # Cascaded STT -> LLM -> TTS orchestrator
 │   └── api/
 │       ├── CallStatusResource.java          # REST API (/api/calls)
 │       └── VoiceGatewayHealthCheck.java     # Health probe (/q/health/ready)
@@ -109,7 +124,10 @@ For the in-depth architectural specification, sequence diagrams, and detailed te
 │   └── application.properties               # Gateway configuration
 └── src/test/java/com/landvoigtit/
     ├── SipCallFlowIntegrationTest.java      # End-to-end SIP/RTP call flow test
+    ├── ai/mistral/MistralPromptComposerTest.java # Static prompt composition tests
+    ├── ai/mistral/MistralVoicePipelineTest.java  # Mock WS/SSE pipeline & barge-in tests
     ├── audio/G711CodecTest.java             # G.711 codec roundtrip & silence tests
+    ├── audio/PcmCodecTest.java              # pcm_s16le & pcm_f32le boundary/resampling tests
     ├── audio/VoiceActivityDetectorTest.java # VAD state machine tests
     ├── rtp/RtpPacketTest.java               # RTP packet encoding/decoding tests
     └── sip/SipParserAndSdpTest.java         # SIP parsing & SDP negotiation tests
@@ -134,7 +152,7 @@ All code contributions to this repository must follow the project ruleset define
    - Use Java `record` types for DTOs and value carriers.
    - Use immutable collections (`List.of()`, `Map.of()`, `Set.of()`).
 
-See [AGENTS.md](AGENTS.md) for full instructions and agent rules.
+See [AGENTS.md](AGENTS.md) for full instructions and agent rules, and [docs/adr/README.md](docs/adr/README.md) for Architecture Decision Records (ADRs) documenting the rationale behind key design choices.
 
 ---
 
@@ -153,21 +171,46 @@ Edit `src/main/resources/application.properties`:
 | `voice.audio.preferred-codec`| `PCMA` | Preferred G.711 codec (`PCMA` or `PCMU`) |
 | `voice.audio.vad-rms-threshold`| `350.0` | RMS amplitude threshold to detect human speech |
 | `voice.audio.vad-silence-ms` | `600` | Silence duration in ms before declaring speech ended |
-| `voice.ai.provider` | `echo` | AI backend: `echo` (local loopback) or `openai-realtime` |
-| `voice.ai.api-key` | `""` | API key for OpenAI Realtime |
+| `voice.ai.provider` | `mistral` (`echo` in `%test`) | AI backend: `mistral`, `openai-realtime`, or `echo` |
+| `voice.ai.api-key` | `""` | API key (OpenAI Realtime, or fallback for Mistral) |
 | `voice.ai.model` | `gpt-4o-realtime-preview` | OpenAI Realtime model ID |
-| `voice.ai.system-prompt` | *(built-in prompt)* | Persona instructions for the AI assistant |
+| `voice.ai.system-prompt` | *(built-in German/EN prompt)* | Persona instructions for the AI assistant |
+| `voice.ai.mistral.api-key` | *(fallback `voice.ai.api-key`)* | Mistral API key (`Authorization: Bearer`) |
+| `voice.ai.mistral.api-base-url` | `https://api.mistral.ai` | Mistral REST base URL for Chat Completions |
+| `voice.ai.mistral.ws-base-url` | `wss://api.mistral.ai` | Mistral WebSocket base URL for Realtime STT & TTS |
+| `voice.ai.mistral.stt-model` | `voxtral-mini-transcribe-realtime-3` | Mistral Realtime STT model ID |
+| `voice.ai.mistral.llm-model` | `mistral-small-latest` | Mistral Chat LLM model ID |
+| `voice.ai.mistral.tts-model` | `voxtral-mini-tts-3-0` | Mistral Realtime TTS model ID |
+| `voice.ai.mistral.voice-id` | `voice_481` | Preset or custom Voxtral voice ID (`voice_481` = German *Heidi*) |
+| `voice.ai.mistral.tts-sample-rate` | `24000` | Native Mistral TTS `pcm` (`pcm_f32le`) sample rate in Hz, decimated to `8000` Hz telephony PCM |
+| `voice.ai.mistral.language` | `de` | ISO-639-1 language hint for Realtime STT |
+| `voice.ai.mistral.greeting-message` | `Guten Tag! Wie kann ich Ihnen helfen?` | Initial TTS greeting spoken on call pickup |
+| `voice.ai.mistral.additional-prompt` | *(built-in static German context)* | Static additional prompt context appended to the system prompt |
+| `voice.ai.mistral.max-history-turns` | `10` | Maximum user/assistant turn pairs kept in per-call history |
+| `voice.ai.mistral.min-speech-ms` | `240` | Minimum caller speech duration (ms) before triggering LLM |
 
 ---
 
 ## 🛠️ Quickstart
 
-### 1. Build and Run Tests
+### 1. Configure Mistral API Key
+Mistral Realtime STT/TTS requires an API key from a **billed Mistral workspace** (unfunded workspaces return HTTP `402 Payment Required` on WebSocket upgrade). Never commit API keys to Git.
+
+Provide the key via any of these Quarkus-supported methods:
+- **Local `.env` (dev)**: Create `.env` in this directory (git-ignored, or symlink `ln -s ../.env .env`) with:
+  ```dotenv
+  MISTRAL_API_KEY=your_mistral_api_key_here
+  ```
+  *(Quarkus also accepts `voice.ai.mistral.api-key=your_mistral_api_key_here` directly inside `.env`, though `MISTRAL_API_KEY=...` also works with shell `source` and Docker `--env-file`.)*
+- **Environment variable (production/Docker)**: `export MISTRAL_API_KEY="your_mistral_api_key_here"`
+- **External properties file**: `java -Dquarkus.config.locations=/path/to/mistral.properties -jar target/quarkus-app/quarkus-run.jar`
+
+### 2. Build and Run Tests
 ```bash
 ./mvnw test
 ```
 
-### 2. Launch in Development Mode (Live Coding)
+### 3. Launch in Development Mode (Live Coding)
 ```bash
 ./mvnw quarkus:dev
 ```
@@ -175,13 +218,13 @@ Edit `src/main/resources/application.properties`:
 - Health endpoint: <http://localhost:8080/q/health/ready>
 - Active calls REST API: <http://localhost:8080/api/calls/status>
 
-### 3. Package and Run in Production
+### 4. Package and Run in Production
 ```bash
 ./mvnw package
 java -jar target/quarkus-app/quarkus-run.jar
 ```
 
-### 4. Build Native Executable (GraalVM)
+### 5. Build Native Executable (GraalVM)
 ```bash
 ./mvnw package -Dnative -Dquarkus.native.container-build=true
 ./target/sip-agent-center-1.0.0-SNAPSHOT-runner

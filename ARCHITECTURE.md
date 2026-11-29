@@ -2,6 +2,8 @@
 
 This document outlines the system architecture for bridging a **Grandstream HT-813 Analog Telephone Adapter (FXS/FXO)** directly with a **Quarkus-based telephony and AI orchestration pipeline**. This design eliminates third-party telephony stacks (such as Asterisk or FreePBX) by terminating SIP signaling and RTP media natively inside Quarkus, enabling real-time, low-latency, bidirectional voice interaction with an LLM agent.
 
+For the rationale, decision drivers, and trade-offs behind key architectural choices, see the [Architecture Decision Records (ADRs)](docs/adr/README.md).
+
 ---
 
 ## 1. System Overview
@@ -27,7 +29,7 @@ flowchart TD
     end
 
     subgraph AICloud ["AI Voice Pipeline"]
-        SESS <-->|"Bidirectional WebSocket (Audio Streams + Control)"| AI["OpenAI Realtime / Gemini Live / Echo"]
+        SESS <-->|"WebSockets / SSE (Audio Streams + Control)"| AI["Mistral Realtime (STT WS -> Chat SSE -> TTS WS) / OpenAI Realtime / Echo"]
     end
 ```
 
@@ -99,11 +101,15 @@ The implementation in [`sip-agent-center`](file:///home/hadi/workspace/landvoigt
 
 ### 3.3 Audio DSP & Voice Activity Detection (`com.landvoigtit.audio`)
 - **[`G711Codec`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/audio/G711Codec.java)**: Fast ITU-T G.711 A-law (`PCMA`) and $\mu$-law (`PCMU`) lookup-table transcoders to/from 16-bit linear PCM (`8kHz`).
-- **[`PcmResampler`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/audio/PcmResampler.java)**: Linear interpolation resampler for bridging between 8kHz telephony audio and 16kHz/24kHz AI speech endpoints when required.
+- **[`PcmResampler`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/audio/PcmResampler.java)** & **[`PcmCodec`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/audio/PcmCodec.java)**: Resampler using linear interpolation for upsampling (`8kHz` $\rightarrow$ `16kHz`) and box-averaging decimation for integer downsampling ratios (`24kHz` $\rightarrow$ `8kHz`) to reduce aliasing, paired with chunk-boundary-safe encoders/decoders for both `pcm_s16le` (STT input) and `pcm_f32le` (Mistral TTS output).
 - **[`VoiceActivityDetector`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/audio/VoiceActivityDetector.java)**: RMS energy detector with hysteresis and silence hangover timer tracking states (`SILENCE`, `SPEECH_STARTED`, `SPEECH_ACTIVE`, `SPEECH_ENDED`).
 
 ### 3.4 Call Session & AI Orchestration (`com.landvoigtit.session`, `com.landvoigtit.ai`)
 - **[`CallSessionManager`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/session/CallSessionManager.java)** & **[`CallSession`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/session/CallSession.java)**: Maintains call state, bridges SIP signaling with RTP sessions, coordinates VAD, and drives the AI pipeline.
+- **[`MistralVoicePipeline`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/ai/mistral/MistralVoicePipeline.java)** (`com.landvoigtit.ai.mistral`): Non-blocking cascaded realtime pipeline (with Vert.x `WebSocketClientOptions` sized to `4 MB` max frame / `8 MB` max message to accommodate large streaming TTS audio deltas) combining:
+  - **[`MistralRealtimeSttSession`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/ai/mistral/MistralRealtimeSttSession.java)**: Pre-warmed, VAD-gated WebSocket client for `/v1/audio/transcriptions/realtime` (`voxtral-mini-transcribe-realtime-3`, `16kHz pcm_s16le`, default German `de`), sending audio only during active caller speech (`$0` billed during silence).
+  - **[`MistralChatStreamClient`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/ai/mistral/MistralChatStreamClient.java)** & **[`MistralPromptComposer`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/ai/mistral/MistralPromptComposer.java)**: Streams SSE token deltas from `POST /v1/chat/completions` (`mistral-small-latest`) using a spoken-telephony system prompt plus a static additional context string (Step 1 seam for future RAG) and bounded per-call turn history.
+  - **[`MistralRealtimeTtsSession`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/ai/mistral/MistralRealtimeTtsSession.java)**: Persistent WebSocket client for `/v1/audio/speech/realtime?model=voxtral-mini-tts-3-0` (configures `session.update` with `voice_id` default `voice_481` *Heidi* and `response_format: "pcm"`, streams tokens via `input_text.append` using `"text"`). Speaks an initial German TTS greeting upon call pickup, decodes inbound `24kHz` mono `pcm_f32le` deltas to `8kHz` telephony PCM via `LittleEndianFloat32PcmStreamDecoder`, automatically reconnects if the socket closes unexpectedly, and rotates/resets cleanly on caller barge-in.
 - **[`OpenAiRealtimeVoicePipeline`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/ai/OpenAiRealtimeVoicePipeline.java)**: WebSocket client connecting directly to the OpenAI Realtime API (`wss://api.openai.com/v1/realtime`). Configures native `g711_alaw` or `g711_ulaw` streams for zero-transcoding overhead, forwarding caller speech and receiving synthesized audio chunks.
 - **[`EchoAiVoicePipeline`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/ai/EchoAiVoicePipeline.java)**: Built-in loopback pipeline for offline and local LAN verification. Plays a welcome chime upon connection and echoes the caller's spoken audio bursts back over RTP.
 
@@ -198,30 +204,45 @@ voice.audio.vad-rms-threshold=350.0
 voice.audio.vad-silence-ms=600
 
 # AI Voice Pipeline
-# Provider: 'echo' (default for LAN loopback test) or 'openai-realtime'
-voice.ai.provider=echo
-# voice.ai.api-key=sk-...
-# voice.ai.model=gpt-4o-realtime-preview
-# voice.ai.system-prompt=You are a friendly voice assistant. Keep answers concise.
+# Provider: 'mistral' (default runtime), 'openai-realtime', or 'echo' (local loopback)
+voice.ai.provider=mistral
+%test.voice.ai.provider=echo
+voice.ai.system-prompt=Du bist ein freundlicher, kompetenter KI-Telefonassistent. Antworte kurz, klar und natuerlich auf Deutsch ohne Markdown, Listen oder Emojis.
+
+# Mistral AI Realtime Pipeline (STT WS -> Chat SSE -> TTS WS)
+voice.ai.mistral.api-key=${MISTRAL_API_KEY:}
+voice.ai.mistral.stt-model=voxtral-mini-transcribe-realtime-3
+voice.ai.mistral.llm-model=mistral-small-latest
+voice.ai.mistral.tts-model=voxtral-mini-tts-3-0
+voice.ai.mistral.voice-id=voice_481
+voice.ai.mistral.language=de
+voice.ai.mistral.greeting-message=Guten Tag! Wie kann ich Ihnen helfen?
+voice.ai.mistral.additional-prompt=
 ```
 
 ### 5.2 Verification
-1. **Run Unit & Integration Tests**:
+1. **Configure API Key (for `mistral` runtime)**:
+   Provide a Mistral API key from a billed workspace (unfunded/experiment workspaces return HTTP `402` on realtime audio WebSockets) via `sip-agent-center/.env` (git-ignored) or environment variable:
+   ```dotenv
+   MISTRAL_API_KEY=<your-mistral-api-key>
+   ```
+   *(Direct property names such as `voice.ai.mistral.api-key=<your-key>` also work inside Quarkus `.env`.)*
+2. **Run Unit & Integration Tests**:
    ```bash
    cd sip-agent-center
    ./mvnw test
    ```
-2. **Start Gateway in Dev Mode**:
+3. **Start Gateway in Dev Mode**:
    ```bash
    ./mvnw quarkus:dev
    ```
-3. **Inspect Gateway & Active Calls**:
+4. **Inspect Gateway & Active Calls**:
    ```bash
    curl -s http://localhost:8080/api/calls/status | jq .
    curl -s http://localhost:8080/q/health/ready | jq .
    ```
-4. **Place a Test Call**:
-   Pick up the telephone connected to the FXS port of the HT-813 (or call the PSTN landline number connected to FXO). You will hear the welcome chime from the Echo pipeline. Speak into the handset, and your voice will be echoed back with crisp 20ms frame pacing.
+5. **Place a Test Call**:
+   Pick up the telephone connected to the FXS port of the HT-813 (or call the PSTN landline number connected to FXO). With the default `mistral` provider you will hear the German greeting (`Guten Tag! Wie kann ich Ihnen helfen?`) and live conversational replies; with `voice.ai.provider=echo` you will hear the welcome chime and crisp 20ms loopback audio.
 
 ### 5.3 Verified Live Call Trace (HT-813 FXO Forward)
 Below is an excerpt from a verified live call forwarded from an HT-813 FXO port through Quarkus Voice Gateway:
