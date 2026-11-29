@@ -11,10 +11,15 @@ public final class PcmResampler {
 
     /**
      * Resamples 16-bit linear PCM from source sample rate to target sample rate.
+     * Uses box-averaging decimation for integer downsampling ratios (e.g. 24kHz -> 8kHz)
+     * to reduce high-frequency aliasing, and linear interpolation otherwise.
      */
     public static short[] resample(final short[] input, final int srcRate, final int dstRate) {
         if (srcRate == dstRate || input.length == 0) {
             return input.clone();
+        }
+        if (srcRate > dstRate && srcRate % dstRate == 0) {
+            return downsampleByIntegerFactor(input, srcRate / dstRate);
         }
 
         final double ratio = (double) srcRate / (double) dstRate;
@@ -35,6 +40,22 @@ public final class PcmResampler {
             }
         }
 
+        return output;
+    }
+
+    private static short[] downsampleByIntegerFactor(final short[] input, final int factor) {
+        final int outputLength = (int) Math.round((double) input.length / factor);
+        final short[] output = new short[outputLength];
+        for (int i = 0; i < outputLength; i++) {
+            final int start = i * factor;
+            final int end = Math.min(start + factor, input.length);
+            int sum = 0;
+            for (int j = start; j < end; j++) {
+                sum += input[j];
+            }
+            final int count = end - start;
+            output[i] = (count > 0) ? (short) Math.round((double) sum / count) : 0;
+        }
         return output;
     }
 

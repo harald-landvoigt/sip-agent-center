@@ -56,5 +56,46 @@ public interface VoiceGatewayConfig {
         String model();
 
         Optional<String> systemPrompt();
+
+        MistralConfig mistral();
+    }
+
+    interface MistralConfig {
+        @WithDefault("https://api.mistral.ai")
+        String apiBaseUrl();
+
+        @WithDefault("wss://api.mistral.ai")
+        String wsBaseUrl();
+
+        Optional<String> apiKey();
+
+        @WithDefault("voxtral-mini-transcribe-realtime-3")
+        String sttModel();
+
+        @WithDefault("mistral-small-latest")
+        String llmModel();
+
+        @WithDefault("voxtral-mini-tts-3-0")
+        String ttsModel();
+
+        @WithDefault("voice_481")
+        String voiceId();
+
+        @WithDefault("24000")
+        int ttsSampleRate();
+
+        @WithDefault("Guten Tag! Wie kann ich Ihnen helfen?")
+        String greetingMessage();
+
+        @WithDefault("de")
+        String language();
+
+        Optional<String> additionalPrompt();
+
+        @WithDefault("10")
+        int maxHistoryTurns();
+
+        @WithDefault("240")
+        int minSpeechMs();
     }
 }
