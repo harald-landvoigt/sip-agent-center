@@ -110,7 +110,7 @@ The implementation is organized into modular packages under `src/main/java/com/l
 - **[`MistralVoicePipeline`](src/main/java/com/landvoigtit/ai/mistral/MistralVoicePipeline.java)** (`com.landvoigtit.ai.mistral`): Non-blocking cascaded realtime pipeline (with Vert.x `WebSocketClientOptions` sized to `4 MB` max frame / `8 MB` max message to accommodate large streaming TTS audio deltas) combining:
   - **[`MistralRealtimeSttSession`](src/main/java/com/landvoigtit/ai/mistral/MistralRealtimeSttSession.java)**: Pre-warmed, VAD-gated WebSocket client for `/v1/audio/transcriptions/realtime` (`voxtral-mini-transcribe-realtime-3`, `16kHz pcm_s16le`, default German `de`), sending audio only during active caller speech (`$0` billed during silence).
   - **[`MistralChatStreamClient`](src/main/java/com/landvoigtit/ai/mistral/MistralChatStreamClient.java)** & **[`MistralPromptComposer`](src/main/java/com/landvoigtit/ai/mistral/MistralPromptComposer.java)**: Streams SSE token deltas from `POST /v1/chat/completions` (`mistral-small-latest`) using a spoken-telephony system prompt, optional static context, transient per-turn retrieved Markdown sections (`composeTurnSystemPrompt`), and bounded per-call turn history.
-  - **[`MistralRealtimeTtsSession`](src/main/java/com/landvoigtit/ai/mistral/MistralRealtimeTtsSession.java)**: Persistent WebSocket client for `/v1/audio/speech/realtime?model=voxtral-mini-tts-3-0` (configures `session.update` with `voice_id` default `voice_481` *Heidi* and `response_format: "pcm"`, streams tokens via `input_text.append` using `"text"`). Speaks an initial German TTS greeting upon call pickup, decodes inbound `24kHz` mono `pcm_f32le` deltas to `8kHz` telephony PCM via `LittleEndianFloat32PcmStreamDecoder`, automatically reconnects if the socket closes unexpectedly, and rotates/resets cleanly on caller barge-in.
+  - **[`MistralRealtimeTtsSession`](src/main/java/com/landvoigtit/ai/mistral/MistralRealtimeTtsSession.java)**: Persistent WebSocket client for `/v1/audio/speech/realtime?model=voxtral-mini-tts-3-0` (configures `session.update` with `voice_id` default `voice_481` *Heidi* and `response_format: "pcm"`, streams tokens via `input_text.append` using `"text"`). Speaks an initial German TTS greeting upon call pickup, decodes inbound `24kHz` mono `pcm_f32le` deltas to `8kHz` telephony PCM via `LittleEndianFloat32PcmStreamDecoder`, logs close codes/reasons, automatically reconnects and replays an unstarted turn once if the socket closes unexpectedly, and rotates/resets cleanly on caller barge-in.
 - **[`OpenAiRealtimeVoicePipeline`](src/main/java/com/landvoigtit/ai/OpenAiRealtimeVoicePipeline.java)**: WebSocket client connecting directly to the OpenAI Realtime API (`wss://api.openai.com/v1/realtime`). Configures native `g711_alaw` or `g711_ulaw` streams for zero-transcoding overhead, forwarding caller speech and receiving synthesized audio chunks.
 - **[`EchoAiVoicePipeline`](src/main/java/com/landvoigtit/ai/EchoAiVoicePipeline.java)**: Built-in loopback pipeline for offline and local LAN verification. Plays a welcome chime upon connection and echoes the caller's spoken audio bursts back over RTP.
 
@@ -237,16 +237,17 @@ voice.session-log.include-rag-content=false
 ```
 
 ### 5.2 Verification
-1. **Configure API Key & Optional RAG / Session Logging (for `mistral` runtime)**:
-   Provide a Mistral API key from a billed workspace (unfunded/experiment workspaces return HTTP `402` on realtime audio WebSockets) via `.env` (git-ignored) or environment variable, and optionally enable external Markdown RAG and JSONL session logs:
+1. **Configure API Key, Welcome Message & Optional RAG / Session Logging (for `mistral` runtime)**:
+   Provide a Mistral API key from a billed workspace (unfunded/experiment workspaces return HTTP `402` on realtime audio WebSockets) via `.env` (git-ignored) or environment variable, and optionally override the spoken greeting and enable external Markdown RAG and JSONL session logs:
    ```dotenv
    MISTRAL_API_KEY=<your-mistral-api-key>
+   voice.ai.mistral.greeting-message=Grüss Gott! Wie kann ich Ihnen helfen?
    voice.ai.knowledge.enabled=true
    voice.ai.knowledge.directory=/path/to/rag-data
    voice.session-log.enabled=true
    voice.session-log.directory=/path/to/session-logs
    ```
-   *(Direct property names such as `voice.ai.mistral.api-key=<your-key>` also work inside Quarkus `.env`.)*
+   *(Direct property names such as `voice.ai.mistral.api-key=<your-key>` work inside Quarkus `.env`, and environment variables such as `VOICE_AI_MISTRAL_GREETING_MESSAGE` or `-Dvoice.ai.mistral.greeting-message=...` work in containers/CLI. Changing the greeting requires restarting the app, whereas `.md` edits in `rag-data/` take effect immediately on the next turn.)*
 2. **Run Unit & Integration Tests**:
    ```bash
    ./mvnw test

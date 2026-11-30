@@ -58,7 +58,7 @@ For the in-depth architectural specification, sequence diagrams, and detailed te
   - **VAD-Gated Realtime STT (`MistralRealtimeSttSession`)**: Pre-warmed WebSocket to `wss://api.mistral.ai/v1/audio/transcriptions/realtime` (`voxtral-mini-transcribe-realtime-3`, `16kHz pcm_s16le`, default language `de`). Streams audio only while local VAD detects speech (`$0` billed during silence).
   - **On-Demand Markdown RAG (`com.landvoigtit.ai.knowledge`)**: Per-turn, zero-preload Markdown section retrieval from an external filesystem directory (`FileSystemMarkdownRetriever` on named `md-rag-*` virtual threads). Streams `.md` files line-by-line per caller utterance, splits by Markdown headings (`#`..`######`), scores with German-friendly normalization (`MarkdownSectionScorer`), and injects only the top-K matching sections transiently into the turn's system prompt (`MistralPromptComposer.composeTurnSystemPrompt`).
   - **Streaming Chat LLM (`MistralChatStreamClient`)**: Non-blocking SSE streaming against `POST /v1/chat/completions` (`mistral-small-latest`) with bounded per-call conversation history, static additional prompt context, and per-turn RAG context injection.
-  - **Realtime TTS (`MistralRealtimeTtsSession`)**: Persistent WebSocket to `wss://api.mistral.ai/v1/audio/speech/realtime?model=voxtral-mini-tts-3-0` (configures `voice_id` default `voice_481` *Heidi* and `response_format: "pcm"`, with `4 MB`/`8 MB` Vert.x WebSocket frame/message limits for multi-second streaming deltas). Speaks a configurable initial German TTS greeting upon call pickup, pipes LLM token deltas live (`input_text.append` `"text"`), decodes `24kHz` mono `pcm_f32le` to `8kHz` telephony PCM, automatically reconnects on unexpected socket closure, and resets cleanly on caller barge-in.
+  - **Realtime TTS (`MistralRealtimeTtsSession`)**: Persistent WebSocket to `wss://api.mistral.ai/v1/audio/speech/realtime?model=voxtral-mini-tts-3-0` (configures `voice_id` default `voice_481` *Heidi* and `response_format: "pcm"`, with `4 MB`/`8 MB` Vert.x WebSocket frame/message limits for multi-second streaming deltas). Speaks a configurable initial German TTS greeting upon call pickup, pipes LLM token deltas live (`input_text.append` `"text"`), decodes `24kHz` mono `pcm_f32le` to `8kHz` telephony PCM, logs close codes/reasons, automatically reconnects and replays an unstarted turn once on unexpected socket closure, and resets cleanly on caller barge-in.
 - **OpenAI Realtime WebSocket Pipeline (`OpenAiRealtimeVoicePipeline`)**:
   - Full-duplex WebSocket client (`wss://api.openai.com/v1/realtime`) using native `g711_alaw` and `g711_ulaw` formats (zero transcoding loss).
   - Streams caller audio in real-time (`input_audio_buffer.append`).
@@ -136,6 +136,7 @@ For the in-depth architectural specification, sequence diagrams, and detailed te
     ├── ai/knowledge/FileSystemMarkdownRetrieverTest.java # On-demand external FS RAG tests
     ├── ai/knowledge/MarkdownSectionScorerTest.java       # German normalization & scoring tests
     ├── ai/mistral/MistralPromptComposerTest.java         # Static & per-turn RAG prompt tests
+    ├── ai/mistral/MistralRealtimeTtsSessionTest.java     # TTS reconnect, close & mid-turn replay tests
     ├── ai/mistral/MistralVoicePipelineTest.java          # Mock WS/SSE pipeline, RAG & JSONL tests
     ├── audio/G711CodecTest.java             # G.711 codec roundtrip & silence tests
     ├── audio/PcmCodecTest.java              # pcm_s16le & pcm_f32le boundary/resampling tests
@@ -240,13 +241,16 @@ Keep domain `.md` files in an external directory outside the Git repository (e.g
 - Tier, Kalb: 16.07. bis 31.12.
 ```
 
-### 2. Enable RAG & Session Logging
-Add the following to your local `.env` (git-ignored), environment variables, or external Quarkus config:
+### 2. Enable RAG, Welcome Message & Session Logging
+Add the following to your local `.env` (git-ignored), environment variables, or external Quarkus config (`-Dquarkus.config.locations=...` or `-Dvoice.ai.mistral.greeting-message=...`):
 
 ```dotenv
 # On-demand Markdown RAG (external filesystem)
 voice.ai.knowledge.enabled=true
 voice.ai.knowledge.directory=/absolute/path/to/rag-data
+
+# Optional: custom welcome greeting spoken on call pickup (requires app restart on change)
+voice.ai.mistral.greeting-message=Grüss Gott! Wie kann ich Ihnen helfen?
 
 # Optional: per-call JSONL conversation & RAG audit logs
 voice.session-log.enabled=true
@@ -255,7 +259,9 @@ voice.session-log.directory=/absolute/path/to/session-logs
 voice.session-log.include-rag-content=false
 ```
 
-> **Tip (Docker / containers):** Mount your external Markdown folder read-only (`-v /host/rag-data:/data/rag:ro`) and your session log folder read-write (`-v /host/session-logs:/data/session-logs`), then pass `-e VOICE_AI_KNOWLEDGE_ENABLED=true -e VOICE_AI_KNOWLEDGE_DIRECTORY=/data/rag -e VOICE_SESSION_LOG_ENABLED=true -e VOICE_SESSION_LOG_DIRECTORY=/data/session-logs`.
+> **Note:** While edits to `.md` files in `voice.ai.knowledge.directory` take effect immediately on the next spoken turn, `voice.ai.mistral.greeting-message` is read by Quarkus at startup and requires restarting the app after changes.
+>
+> **Tip (Docker / containers):** Mount your external Markdown folder read-only (`-v /host/rag-data:/data/rag:ro`) and your session log folder read-write (`-v /host/session-logs:/data/session-logs`), then pass `-e VOICE_AI_KNOWLEDGE_ENABLED=true -e VOICE_AI_KNOWLEDGE_DIRECTORY=/data/rag -e VOICE_AI_MISTRAL_GREETING_MESSAGE="Grüss Gott! Wie kann ich Ihnen helfen?" -e VOICE_SESSION_LOG_ENABLED=true -e VOICE_SESSION_LOG_DIRECTORY=/data/session-logs`.
 
 ### 3. Tuning Retrieval Parameters
 - **Too few matches?** Lower `voice.ai.knowledge.min-score` slightly (e.g., `0.8`) or add domain synonyms to your Markdown section headings.
