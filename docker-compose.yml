@@ -14,6 +14,7 @@ services:
       VOICE_SIP_PORT: "${VOICE_SIP_PORT:-5060}"
       VOICE_AI_KNOWLEDGE_DIRECTORY: "/data/rag"
       VOICE_SESSION_LOG_DIRECTORY: "/data/session-logs"
+      GC_CONTAINER_OPTIONS: "-XX:+UseG1GC -XX:MaxGCPauseMillis=20"
     volumes:
       - ${RAG_DATA_DIR:-./rag-data}:/data/rag:ro
       - ${SESSION_LOG_DIR:-./session-logs}:/data/session-logs:rw
