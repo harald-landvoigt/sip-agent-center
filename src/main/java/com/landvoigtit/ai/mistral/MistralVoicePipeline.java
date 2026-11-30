@@ -1,10 +1,13 @@
 package com.landvoigtit.ai.mistral;
 
 import com.landvoigtit.ai.AiVoiceSession;
+import com.landvoigtit.ai.knowledge.KnowledgeRetriever;
+import com.landvoigtit.ai.knowledge.MarkdownSection;
 import com.landvoigtit.audio.PcmResampler;
 import com.landvoigtit.audio.VoiceActivityDetector.VadState;
 import com.landvoigtit.config.VoiceGatewayConfig;
 import com.landvoigtit.session.CallSession;
+import com.landvoigtit.session.ConversationSessionLogger;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
@@ -16,8 +19,10 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
 
 /**
  * Cascaded Mistral Realtime Voice Pipeline:
@@ -33,6 +38,8 @@ public final class MistralVoicePipeline implements AiVoiceSession {
 
     private final Vertx vertx;
     private final VoiceGatewayConfig config;
+    private final KnowledgeRetriever knowledgeRetriever;
+    private final ConversationSessionLogger.SessionLogHandle sessionLog;
     private final Deque<ChatMessage> conversationHistory = new ArrayDeque<>();
     private final AtomicLong turnCounter = new AtomicLong(0L);
     private final AtomicBoolean closed = new AtomicBoolean(false);
@@ -54,8 +61,25 @@ public final class MistralVoicePipeline implements AiVoiceSession {
     private volatile MistralChatStreamClient.ActiveStream activeLlmStream;
 
     public MistralVoicePipeline(final Vertx vertx, final VoiceGatewayConfig config) {
+        this(vertx, config, KnowledgeRetriever.noop(), ConversationSessionLogger.SessionLogHandle.noop());
+    }
+
+    public MistralVoicePipeline(
+            final Vertx vertx,
+            final VoiceGatewayConfig config,
+            final KnowledgeRetriever knowledgeRetriever) {
+        this(vertx, config, knowledgeRetriever, ConversationSessionLogger.SessionLogHandle.noop());
+    }
+
+    public MistralVoicePipeline(
+            final Vertx vertx,
+            final VoiceGatewayConfig config,
+            final KnowledgeRetriever knowledgeRetriever,
+            final ConversationSessionLogger.SessionLogHandle sessionLog) {
         this.vertx = vertx;
         this.config = config;
+        this.knowledgeRetriever = (knowledgeRetriever != null) ? knowledgeRetriever : KnowledgeRetriever.noop();
+        this.sessionLog = (sessionLog != null) ? sessionLog : ConversationSessionLogger.SessionLogHandle.noop();
     }
 
     @Override
@@ -87,6 +111,12 @@ public final class MistralVoicePipeline implements AiVoiceSession {
 
         prewarmStandbyStt();
         ttsSession.connect();
+        sessionLog.logCallStarted(
+                config.ai().provider(),
+                callSession.getFrom(),
+                callSession.getTo(),
+                callSession.getPayloadType()
+        );
         playInitialGreeting(mistralCfg.greetingMessage());
     }
 
@@ -114,12 +144,14 @@ public final class MistralVoicePipeline implements AiVoiceSession {
         if (closed.get() || callSession == null) {
             return;
         }
-        turnCounter.incrementAndGet();
+        final long cancelledTurnId = turnCounter.getAndIncrement();
         cancelActiveLlmStream();
         if (ttsSession != null) {
             ttsSession.resetForBargeIn();
         }
-        LOG.infof("[%s] Barge-in processed in Mistral pipeline: cancelled active turn", callSession.getCallId());
+        sessionLog.logBargeIn(cancelledTurnId);
+        LOG.infof("[%s] Barge-in processed in Mistral pipeline: cancelled active turn %d",
+                callSession.getCallId(), cancelledTurnId);
     }
 
     @Override
@@ -128,6 +160,9 @@ public final class MistralVoicePipeline implements AiVoiceSession {
             return;
         }
         turnCounter.incrementAndGet();
+        if (callSession != null) {
+            sessionLog.logCallEnded(System.currentTimeMillis() - callSession.getStartTimeMs());
+        }
         cancelActiveLlmStream();
         closeQuietly(activeSttSession);
         closeQuietly(standbySttSession);
@@ -157,6 +192,7 @@ public final class MistralVoicePipeline implements AiVoiceSession {
         }
         final String trimmed = greeting.trim();
         LOG.infof("[%s] Playing initial Mistral TTS greeting: %s", callSession.getCallId(), trimmed);
+        sessionLog.logGreeting(trimmed);
         appendHistory(ChatMessage.assistant(trimmed));
         ttsSession.appendText(trimmed);
         ttsSession.flushTurn();
@@ -241,16 +277,58 @@ public final class MistralVoicePipeline implements AiVoiceSession {
             return;
         }
         final String cleanTranscript = transcript.trim();
-        LOG.infof("[%s] Caller transcript: %s", callSession.getCallId(), cleanTranscript);
+        LOG.infof("[%s] Caller transcript (turn %d): %s", callSession.getCallId(), turnId, cleanTranscript);
+        sessionLog.logCallerTranscript(turnId, cleanTranscript);
 
-        final List<ChatMessage> requestMessages = buildChatRequestMessages(cleanTranscript);
+        final long retrievalStartNanos = System.nanoTime();
+        knowledgeRetriever.retrieve(cleanTranscript).whenComplete(
+                (sections, error) -> onKnowledgeRetrieved(turnId, cleanTranscript, sections, error, retrievalStartNanos)
+        );
+    }
+
+    private void onKnowledgeRetrieved(
+            final long turnId,
+            final String cleanTranscript,
+            final List<MarkdownSection> sections,
+            final Throwable error,
+            final long retrievalStartNanos) {
+        final long elapsedMs = (System.nanoTime() - retrievalStartNanos) / 1_000_000L;
+        final List<MarkdownSection> safeSections = (error == null && sections != null) ? sections : List.of();
+        final String errorMessage = (error != null) ? error.getMessage() : null;
+
+        if (!isCurrentTurn(turnId)) {
+            sessionLog.logRagRetrieval(turnId, cleanTranscript, safeSections, elapsedMs, true, errorMessage);
+            if (callSession != null) {
+                LOG.infof("[%s] RAG turn %d discarded after %d ms (superseded by barge-in/hangup)",
+                        callSession.getCallId(), turnId, elapsedMs);
+            }
+            return;
+        }
+
+        if (error != null) {
+            LOG.warnf("[%s] Markdown knowledge retrieval failed for turn %d (%d ms), continuing without extra context: %s",
+                    callSession.getCallId(), turnId, elapsedMs, errorMessage);
+        } else if (!safeSections.isEmpty()) {
+            final int totalChars = safeSections.stream().mapToInt(s -> s.content().length()).sum();
+            LOG.infof("[%s] RAG turn %d matched %d section(s) in %d ms (%d chars): %s",
+                    callSession.getCallId(), turnId, safeSections.size(), elapsedMs, totalChars,
+                    formatSectionSummary(safeSections));
+        } else if (config.ai().knowledge() != null && config.ai().knowledge().enabled()) {
+            LOG.infof("[%s] RAG turn %d matched 0 sections in %d ms (query='%s')",
+                    callSession.getCallId(), turnId, elapsedMs, cleanTranscript);
+        }
+
+        sessionLog.logRagRetrieval(turnId, cleanTranscript, safeSections, elapsedMs, false, errorMessage);
+
+        final List<ChatMessage> requestMessages = buildChatRequestMessages(cleanTranscript, safeSections);
         appendHistory(ChatMessage.user(cleanTranscript));
 
+        final long llmStartNanos = System.nanoTime();
         cancelActiveLlmStream();
         activeLlmStream = chatClient.streamCompletion(
                 requestMessages,
                 token -> onLlmTokenDelta(turnId, token),
-                fullReply -> onLlmComplete(turnId, fullReply),
+                fullReply -> onLlmComplete(turnId, fullReply, llmStartNanos),
                 ex -> LOG.warnf("[%s] Mistral chat stream failed: %s", callSession.getCallId(), ex.getMessage())
         );
     }
@@ -262,17 +340,27 @@ public final class MistralVoicePipeline implements AiVoiceSession {
         ttsSession.appendText(tokenDelta);
     }
 
-    private void onLlmComplete(final long turnId, final String fullReply) {
+    private void onLlmComplete(final long turnId, final String fullReply, final long llmStartNanos) {
         if (!isCurrentTurn(turnId)) {
             return;
         }
         if (fullReply != null && !fullReply.isBlank()) {
-            LOG.infof("[%s] Mistral reply: %s", callSession.getCallId(), fullReply);
+            final long llmElapsedMs = (System.nanoTime() - llmStartNanos) / 1_000_000L;
+            LOG.infof("[%s] Mistral reply (turn %d, %d ms): %s",
+                    callSession.getCallId(), turnId, llmElapsedMs, fullReply);
+            sessionLog.logAssistantReply(turnId, fullReply, llmElapsedMs);
             appendHistory(ChatMessage.assistant(fullReply));
             if (ttsSession != null) {
                 ttsSession.flushTurn();
             }
         }
+    }
+
+    private static String formatSectionSummary(final List<MarkdownSection> sections) {
+        return sections.stream()
+                .map(s -> String.format(Locale.ROOT, "%s#%s (score=%.2f, %dc)",
+                        s.sourceFile(), s.headingPath(), s.score(), s.content().length()))
+                .collect(Collectors.joining(", ", "[", "]"));
     }
 
     private void onSynthesizedAudio(final short[] pcm8k) {
@@ -288,9 +376,12 @@ public final class MistralVoicePipeline implements AiVoiceSession {
         }
     }
 
-    private List<ChatMessage> buildChatRequestMessages(final String userTranscript) {
+    private List<ChatMessage> buildChatRequestMessages(
+            final String userTranscript,
+            final List<MarkdownSection> retrievedSections) {
         final List<ChatMessage> messages = new ArrayList<>();
-        messages.add(ChatMessage.system(systemPrompt));
+        final String turnSystemPrompt = MistralPromptComposer.composeTurnSystemPrompt(systemPrompt, retrievedSections);
+        messages.add(ChatMessage.system(turnSystemPrompt));
         synchronized (conversationHistory) {
             messages.addAll(conversationHistory);
         }

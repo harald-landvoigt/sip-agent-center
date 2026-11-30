@@ -16,6 +16,7 @@ ADRs capture *why* significant architectural and technical decisions were made, 
 | [ADR-0004](0004-vad-gated-cascaded-mistral-pipeline.md) | Support Pluggable AI Voice Pipelines with a VAD-Gated Cascaded Mistral Default | Accepted | 2026-11-26 |
 | [ADR-0005](0005-static-prompt-seam-for-future-rag.md) | Isolate Static Prompt Composition as the Seam for Future RAG Integration | Accepted | 2026-11-26 |
 | [ADR-0006](0006-mistral-realtime-tts-wire-protocol-and-ws-framing.md) | Mistral Realtime TTS Wire Protocol (`pcm_f32le`) and Large WebSocket Framing | Accepted | 2026-11-29 |
+| [ADR-0007](0007-on-demand-markdown-section-retrieval.md) | On-Demand Per-Turn Markdown Section Retrieval from External Filesystem | Accepted | 2026-11-30 |
 
 ---
 

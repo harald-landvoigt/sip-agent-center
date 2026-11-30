@@ -84,41 +84,42 @@ sequenceDiagram
 
 ## 3. Core Component Architecture
 
-The implementation in [`sip-agent-center`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center) is organized into modular packages:
+The implementation is organized into modular packages under `src/main/java/com/landvoigtit/`:
 
 ### 3.1 SIP Controller (`com.landvoigtit.sip`)
-- **[`SipUdpServer`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/sip/SipUdpServer.java)**: Quarkus `@Startup` reactive UDP listener on port `5060` via Vert.x `DatagramSocket`. Handles RFC 3261 `REGISTER`, `OPTIONS` (keep-alives), `INVITE`, `ACK`, `BYE`, and `CANCEL`. Auto-detects the host's LAN IP or uses `voice.sip.advertised-ip`.
-- **[`SipParser`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/sip/SipParser.java)** & **[`SipMessage`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/sip/SipMessage.java)**: Zero-dependency parser and RFC 3261 response factory preserving `Via` branch parameters and `From`/`To` dialog tags.
-- **[`SdpNegotiator`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/sip/SdpNegotiator.java)**: Parses incoming SDP media descriptions (`c=IN IP4`, `m=audio <port> RTP/AVP <pt...>`, `a=rtpmap`), selects preferred codec (PCMA PT 8 or PCMU PT 0), and generates compliant SDP answers with `a=ptime:20` and `a=sendrecv`.
+- **[`SipUdpServer`](src/main/java/com/landvoigtit/sip/SipUdpServer.java)**: Quarkus `@Startup` reactive UDP listener on port `5060` via Vert.x `DatagramSocket`. Handles RFC 3261 `REGISTER`, `OPTIONS` (keep-alives), `INVITE`, `ACK`, `BYE`, and `CANCEL`. Auto-detects the host's LAN IP or uses `voice.sip.advertised-ip`.
+- **[`SipParser`](src/main/java/com/landvoigtit/sip/SipParser.java)** & **[`SipMessage`](src/main/java/com/landvoigtit/sip/SipMessage.java)**: Zero-dependency parser and RFC 3261 response factory preserving `Via` branch parameters and `From`/`To` dialog tags.
+- **[`SdpNegotiator`](src/main/java/com/landvoigtit/sip/SdpNegotiator.java)**: Parses incoming SDP media descriptions (`c=IN IP4`, `m=audio <port> RTP/AVP <pt...>`, `a=rtpmap`), selects preferred codec (PCMA PT 8 or PCMU PT 0), and generates compliant SDP answers with `a=ptime:20` and `a=sendrecv`.
 
 ### 3.2 RTP Media Engine (`com.landvoigtit.rtp`)
-- **[`RtpPacket`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/rtp/RtpPacket.java)**: Encodes and decodes standard 12-byte RFC 3550 RTP headers (`V=2`, `PT`, `SeqNum`, `Timestamp`, `SSRC`) and media payloads.
-- **[`RtpPortPool`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/rtp/RtpPortPool.java)**: Thread-safe dynamic port allocator reserving even UDP ports in range `10000-10200`.
-- **[`RtpEndpointSession`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/rtp/RtpEndpointSession.java)**: Per-call reactive UDP datagram socket with:
+- **[`RtpPacket`](src/main/java/com/landvoigtit/rtp/RtpPacket.java)**: Encodes and decodes standard 12-byte RFC 3550 RTP headers (`V=2`, `PT`, `SeqNum`, `Timestamp`, `SSRC`) and media payloads.
+- **[`RtpPortPool`](src/main/java/com/landvoigtit/rtp/RtpPortPool.java)**: Thread-safe dynamic port allocator reserving even UDP ports in range `10000-10200`.
+- **[`RtpEndpointSession`](src/main/java/com/landvoigtit/rtp/RtpEndpointSession.java)**: Per-call reactive UDP datagram socket with:
   - **Symmetric RTP auto-latching**: Dynamically updates the remote destination to the source IP/port of the first incoming audio packet.
   - **Strict 20ms driftless pacer**: Uses high-precision `System.nanoTime()` pacing (`20_000_000 ns`) to transmit exactly one 160-byte frame per 20ms interval (or comfort silence `0xD5`/`0xFF` when idle) without cumulative OS timer jitter.
   - **Barge-in queue flush**: Instantly purges queued outbound audio packets when caller interruption occurs.
 
 ### 3.3 Audio DSP & Voice Activity Detection (`com.landvoigtit.audio`)
-- **[`G711Codec`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/audio/G711Codec.java)**: Fast ITU-T G.711 A-law (`PCMA`) and $\mu$-law (`PCMU`) lookup-table transcoders to/from 16-bit linear PCM (`8kHz`).
-- **[`PcmResampler`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/audio/PcmResampler.java)** & **[`PcmCodec`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/audio/PcmCodec.java)**: Resampler using linear interpolation for upsampling (`8kHz` $\rightarrow$ `16kHz`) and box-averaging decimation for integer downsampling ratios (`24kHz` $\rightarrow$ `8kHz`) to reduce aliasing, paired with chunk-boundary-safe encoders/decoders for both `pcm_s16le` (STT input) and `pcm_f32le` (Mistral TTS output).
-- **[`VoiceActivityDetector`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/audio/VoiceActivityDetector.java)**: RMS energy detector with hysteresis and silence hangover timer tracking states (`SILENCE`, `SPEECH_STARTED`, `SPEECH_ACTIVE`, `SPEECH_ENDED`).
+- **[`G711Codec`](src/main/java/com/landvoigtit/audio/G711Codec.java)**: Fast ITU-T G.711 A-law (`PCMA`) and $\mu$-law (`PCMU`) lookup-table transcoders to/from 16-bit linear PCM (`8kHz`).
+- **[`PcmResampler`](src/main/java/com/landvoigtit/audio/PcmResampler.java)** & **[`PcmCodec`](src/main/java/com/landvoigtit/audio/PcmCodec.java)**: Resampler using linear interpolation for upsampling (`8kHz` $\rightarrow$ `16kHz`) and box-averaging decimation for integer downsampling ratios (`24kHz` $\rightarrow$ `8kHz`) to reduce aliasing, paired with chunk-boundary-safe encoders/decoders for both `pcm_s16le` (STT input) and `pcm_f32le` (Mistral TTS output).
+- **[`VoiceActivityDetector`](src/main/java/com/landvoigtit/audio/VoiceActivityDetector.java)**: RMS energy detector with hysteresis and silence hangover timer tracking states (`SILENCE`, `SPEECH_STARTED`, `SPEECH_ACTIVE`, `SPEECH_ENDED`).
 
-### 3.4 Call Session & AI Orchestration (`com.landvoigtit.session`, `com.landvoigtit.ai`)
-- **[`CallSessionManager`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/session/CallSessionManager.java)** & **[`CallSession`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/session/CallSession.java)**: Maintains call state, bridges SIP signaling with RTP sessions, coordinates VAD, and drives the AI pipeline.
-- **[`MistralVoicePipeline`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/ai/mistral/MistralVoicePipeline.java)** (`com.landvoigtit.ai.mistral`): Non-blocking cascaded realtime pipeline (with Vert.x `WebSocketClientOptions` sized to `4 MB` max frame / `8 MB` max message to accommodate large streaming TTS audio deltas) combining:
-  - **[`MistralRealtimeSttSession`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/ai/mistral/MistralRealtimeSttSession.java)**: Pre-warmed, VAD-gated WebSocket client for `/v1/audio/transcriptions/realtime` (`voxtral-mini-transcribe-realtime-3`, `16kHz pcm_s16le`, default German `de`), sending audio only during active caller speech (`$0` billed during silence).
-  - **[`MistralChatStreamClient`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/ai/mistral/MistralChatStreamClient.java)** & **[`MistralPromptComposer`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/ai/mistral/MistralPromptComposer.java)**: Streams SSE token deltas from `POST /v1/chat/completions` (`mistral-small-latest`) using a spoken-telephony system prompt plus a static additional context string (Step 1 seam for future RAG) and bounded per-call turn history.
-  - **[`MistralRealtimeTtsSession`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/ai/mistral/MistralRealtimeTtsSession.java)**: Persistent WebSocket client for `/v1/audio/speech/realtime?model=voxtral-mini-tts-3-0` (configures `session.update` with `voice_id` default `voice_481` *Heidi* and `response_format: "pcm"`, streams tokens via `input_text.append` using `"text"`). Speaks an initial German TTS greeting upon call pickup, decodes inbound `24kHz` mono `pcm_f32le` deltas to `8kHz` telephony PCM via `LittleEndianFloat32PcmStreamDecoder`, automatically reconnects if the socket closes unexpectedly, and rotates/resets cleanly on caller barge-in.
-- **[`OpenAiRealtimeVoicePipeline`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/ai/OpenAiRealtimeVoicePipeline.java)**: WebSocket client connecting directly to the OpenAI Realtime API (`wss://api.openai.com/v1/realtime`). Configures native `g711_alaw` or `g711_ulaw` streams for zero-transcoding overhead, forwarding caller speech and receiving synthesized audio chunks.
-- **[`EchoAiVoicePipeline`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/ai/EchoAiVoicePipeline.java)**: Built-in loopback pipeline for offline and local LAN verification. Plays a welcome chime upon connection and echoes the caller's spoken audio bursts back over RTP.
+### 3.4 Call Session, RAG & AI Orchestration (`com.landvoigtit.session`, `com.landvoigtit.ai`)
+- **[`CallSessionManager`](src/main/java/com/landvoigtit/session/CallSessionManager.java)**, **[`CallSession`](src/main/java/com/landvoigtit/session/CallSession.java)** & **[`ConversationSessionLogger`](src/main/java/com/landvoigtit/session/ConversationSessionLogger.java)**: Maintains call state, bridges SIP signaling with RTP sessions, coordinates VAD, drives the AI pipeline, and optionally writes per-call JSONL conversation and RAG audit logs on a dedicated background writer thread (`session-log-writer`).
+- **[`FileSystemMarkdownRetriever`](src/main/java/com/landvoigtit/ai/knowledge/FileSystemMarkdownRetriever.java)** & **[`MarkdownSectionScorer`](src/main/java/com/landvoigtit/ai/knowledge/MarkdownSectionScorer.java)** (`com.landvoigtit.ai.knowledge`): Implements the async [`KnowledgeRetriever`](src/main/java/com/landvoigtit/ai/knowledge/KnowledgeRetriever.java) seam ([ADR-0007](docs/adr/0007-on-demand-markdown-section-retrieval.md)). Runs per-turn streaming filesystem scans on named virtual threads (`md-rag-*`), never preloading `.md` files into memory and immediately reflecting external disk edits.
+- **[`MistralVoicePipeline`](src/main/java/com/landvoigtit/ai/mistral/MistralVoicePipeline.java)** (`com.landvoigtit.ai.mistral`): Non-blocking cascaded realtime pipeline (with Vert.x `WebSocketClientOptions` sized to `4 MB` max frame / `8 MB` max message to accommodate large streaming TTS audio deltas) combining:
+  - **[`MistralRealtimeSttSession`](src/main/java/com/landvoigtit/ai/mistral/MistralRealtimeSttSession.java)**: Pre-warmed, VAD-gated WebSocket client for `/v1/audio/transcriptions/realtime` (`voxtral-mini-transcribe-realtime-3`, `16kHz pcm_s16le`, default German `de`), sending audio only during active caller speech (`$0` billed during silence).
+  - **[`MistralChatStreamClient`](src/main/java/com/landvoigtit/ai/mistral/MistralChatStreamClient.java)** & **[`MistralPromptComposer`](src/main/java/com/landvoigtit/ai/mistral/MistralPromptComposer.java)**: Streams SSE token deltas from `POST /v1/chat/completions` (`mistral-small-latest`) using a spoken-telephony system prompt, optional static context, transient per-turn retrieved Markdown sections (`composeTurnSystemPrompt`), and bounded per-call turn history.
+  - **[`MistralRealtimeTtsSession`](src/main/java/com/landvoigtit/ai/mistral/MistralRealtimeTtsSession.java)**: Persistent WebSocket client for `/v1/audio/speech/realtime?model=voxtral-mini-tts-3-0` (configures `session.update` with `voice_id` default `voice_481` *Heidi* and `response_format: "pcm"`, streams tokens via `input_text.append` using `"text"`). Speaks an initial German TTS greeting upon call pickup, decodes inbound `24kHz` mono `pcm_f32le` deltas to `8kHz` telephony PCM via `LittleEndianFloat32PcmStreamDecoder`, logs close codes/reasons, automatically reconnects and replays an unstarted turn once if the socket closes unexpectedly, and rotates/resets cleanly on caller barge-in.
+- **[`OpenAiRealtimeVoicePipeline`](src/main/java/com/landvoigtit/ai/OpenAiRealtimeVoicePipeline.java)**: WebSocket client connecting directly to the OpenAI Realtime API (`wss://api.openai.com/v1/realtime`). Configures native `g711_alaw` or `g711_ulaw` streams for zero-transcoding overhead, forwarding caller speech and receiving synthesized audio chunks.
+- **[`EchoAiVoicePipeline`](src/main/java/com/landvoigtit/ai/EchoAiVoicePipeline.java)**: Built-in loopback pipeline for offline and local LAN verification. Plays a welcome chime upon connection and echoes the caller's spoken audio bursts back over RTP.
 
 ### 3.5 Management & Diagnostics (`com.landvoigtit.api`)
-- **[`CallStatusResource`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/api/CallStatusResource.java)**: REST endpoints:
+- **[`CallStatusResource`](src/main/java/com/landvoigtit/api/CallStatusResource.java)**: REST endpoints:
   - `GET /api/calls`: List active calls, duration, negotiated codec, and RTP ports.
   - `GET /api/calls/status`: Gateway overview (server status, IP, port pool utilization).
   - `DELETE /api/calls/{callId}`: Administrative hangup.
-- **[`VoiceGatewayHealthCheck`](file:///home/hadi/workspace/landvoigt-it-sources/sip/sip-agent-center/sip-agent-center/src/main/java/com/landvoigtit/api/VoiceGatewayHealthCheck.java)**: MicroProfile health and readiness probe at `/q/health/ready`.
+- **[`VoiceGatewayHealthCheck`](src/main/java/com/landvoigtit/api/VoiceGatewayHealthCheck.java)**: MicroProfile health and readiness probe at `/q/health/ready`.
 
 ---
 
@@ -218,18 +219,37 @@ voice.ai.mistral.voice-id=voice_481
 voice.ai.mistral.language=de
 voice.ai.mistral.greeting-message=Guten Tag! Wie kann ich Ihnen helfen?
 voice.ai.mistral.additional-prompt=
+
+# On-Demand Markdown Knowledge Retrieval (External Filesystem, Per-Turn)
+voice.ai.knowledge.enabled=false
+# voice.ai.knowledge.directory=/path/to/markdown/knowledge
+voice.ai.knowledge.max-depth=5
+voice.ai.knowledge.max-file-bytes=1048576
+voice.ai.knowledge.max-sections=3
+voice.ai.knowledge.max-section-chars=1500
+voice.ai.knowledge.max-context-chars=4000
+voice.ai.knowledge.min-score=1.0
+
+# Per-Call Conversation & RAG Session Logging (JSONL)
+voice.session-log.enabled=false
+# voice.session-log.directory=/path/to/session-logs
+voice.session-log.include-rag-content=false
 ```
 
 ### 5.2 Verification
-1. **Configure API Key (for `mistral` runtime)**:
-   Provide a Mistral API key from a billed workspace (unfunded/experiment workspaces return HTTP `402` on realtime audio WebSockets) via `sip-agent-center/.env` (git-ignored) or environment variable:
+1. **Configure API Key, Welcome Message & Optional RAG / Session Logging (for `mistral` runtime)**:
+   Provide a Mistral API key from a billed workspace (unfunded/experiment workspaces return HTTP `402` on realtime audio WebSockets) via `.env` (git-ignored) or environment variable, and optionally override the spoken greeting and enable external Markdown RAG and JSONL session logs:
    ```dotenv
    MISTRAL_API_KEY=<your-mistral-api-key>
+   voice.ai.mistral.greeting-message=Grüss Gott! Wie kann ich Ihnen helfen?
+   voice.ai.knowledge.enabled=true
+   voice.ai.knowledge.directory=/path/to/rag-data
+   voice.session-log.enabled=true
+   voice.session-log.directory=/path/to/session-logs
    ```
-   *(Direct property names such as `voice.ai.mistral.api-key=<your-key>` also work inside Quarkus `.env`.)*
+   *(Direct property names such as `voice.ai.mistral.api-key=<your-key>` work inside Quarkus `.env`, and environment variables such as `VOICE_AI_MISTRAL_GREETING_MESSAGE` or `-Dvoice.ai.mistral.greeting-message=...` work in containers/CLI. Changing the greeting requires restarting the app, whereas `.md` edits in `rag-data/` take effect immediately on the next turn.)*
 2. **Run Unit & Integration Tests**:
    ```bash
-   cd sip-agent-center
    ./mvnw test
    ```
 3. **Start Gateway in Dev Mode**:

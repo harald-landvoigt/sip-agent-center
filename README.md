@@ -56,21 +56,24 @@ For the in-depth architectural specification, sequence diagrams, and detailed te
   - Records caller speech bursts and echoes them back over RTP.
 - **Mistral AI Realtime Cascaded Pipeline (`com.landvoigtit.ai.mistral`)**:
   - **VAD-Gated Realtime STT (`MistralRealtimeSttSession`)**: Pre-warmed WebSocket to `wss://api.mistral.ai/v1/audio/transcriptions/realtime` (`voxtral-mini-transcribe-realtime-3`, `16kHz pcm_s16le`, default language `de`). Streams audio only while local VAD detects speech (`$0` billed during silence).
-  - **Streaming Chat LLM (`MistralChatStreamClient`)**: Non-blocking SSE streaming against `POST /v1/chat/completions` (`mistral-small-latest`) with bounded per-call conversation history and static additional prompt context (`MistralPromptComposer`, designed as the seam for future RAG integration).
-  - **Realtime TTS (`MistralRealtimeTtsSession`)**: Persistent WebSocket to `wss://api.mistral.ai/v1/audio/speech/realtime?model=voxtral-mini-tts-3-0` (configures `voice_id` default `voice_481` *Heidi* and `response_format: "pcm"`, with `4 MB`/`8 MB` Vert.x WebSocket frame/message limits for multi-second streaming deltas). Speaks a configurable initial German TTS greeting upon call pickup, pipes LLM token deltas live (`input_text.append` `"text"`), decodes `24kHz` mono `pcm_f32le` to `8kHz` telephony PCM, automatically reconnects on unexpected socket closure, and resets cleanly on caller barge-in.
+  - **On-Demand Markdown RAG (`com.landvoigtit.ai.knowledge`)**: Per-turn, zero-preload Markdown section retrieval from an external filesystem directory (`FileSystemMarkdownRetriever` on named `md-rag-*` virtual threads). Streams `.md` files line-by-line per caller utterance, splits by Markdown headings (`#`..`######`), scores with German-friendly normalization (`MarkdownSectionScorer`), and injects only the top-K matching sections transiently into the turn's system prompt (`MistralPromptComposer.composeTurnSystemPrompt`).
+  - **Streaming Chat LLM (`MistralChatStreamClient`)**: Non-blocking SSE streaming against `POST /v1/chat/completions` (`mistral-small-latest`) with bounded per-call conversation history, static additional prompt context, and per-turn RAG context injection.
+  - **Realtime TTS (`MistralRealtimeTtsSession`)**: Persistent WebSocket to `wss://api.mistral.ai/v1/audio/speech/realtime?model=voxtral-mini-tts-3-0` (configures `voice_id` default `voice_481` *Heidi* and `response_format: "pcm"`, with `4 MB`/`8 MB` Vert.x WebSocket frame/message limits for multi-second streaming deltas). Speaks a configurable initial German TTS greeting upon call pickup, pipes LLM token deltas live (`input_text.append` `"text"`), decodes `24kHz` mono `pcm_f32le` to `8kHz` telephony PCM, logs close codes/reasons, automatically reconnects and replays an unstarted turn once on unexpected socket closure, and resets cleanly on caller barge-in.
 - **OpenAI Realtime WebSocket Pipeline (`OpenAiRealtimeVoicePipeline`)**:
   - Full-duplex WebSocket client (`wss://api.openai.com/v1/realtime`) using native `g711_alaw` and `g711_ulaw` formats (zero transcoding loss).
   - Streams caller audio in real-time (`input_audio_buffer.append`).
   - Receives streaming AI voice responses (`response.audio.delta`) and streams directly to RTP.
   - Sends `response.cancel` and `input_audio_buffer.clear` on barge-in.
 
-### 5. Diagnostics, Telemetry & Management (`com.landvoigtit.api`)
+### 5. Diagnostics, Telemetry, Session Logging & Management (`com.landvoigtit.api`, `com.landvoigtit.session`)
 - **REST Endpoints (`/api/calls`)**:
   - `GET /api/calls`: List live active calls, call duration, negotiated codec, and assigned RTP ports.
   - `GET /api/calls/status`: Gateway overview (SIP listener state, advertised IP, active calls, port pool availability).
   - `DELETE /api/calls/{callId}`: Administrative hangup to forcefully terminate a call session.
 - **MicroProfile Health Probe**:
   - `/q/health/ready` & `/q/health/live`: Reports status of the SIP UDP server, port pool, and active sessions.
+- **Per-Call Conversation & RAG Session Logging (`ConversationSessionLogger`)**:
+  - Optional asynchronous JSONL writer (`session-log-writer` daemon thread) that records one `.jsonl` file per call containing `call_started`, `greeting`, `caller_transcript`, `rag_retrieval` (matched files, headings, scores, latency), `assistant_reply`, `barge_in`, and `call_ended` events.
 
 ---
 
@@ -82,11 +85,11 @@ For the in-depth architectural specification, sequence diagrams, and detailed te
 ├── README.md                        # Project overview & feature matrix
 ├── AGENTS.md                        # Development guidelines, Java ruleset & ADR governance
 ├── docs/
-│   └── adr/                         # Architecture Decision Records (0001..0006, MADR format)
+│   └── adr/                         # Architecture Decision Records (0001..0007, MADR format)
 ├── pom.xml                          # Maven configuration (Quarkus 3.40.1.1, Java 21)
 ├── src/main/java/com/landvoigtit/
 │   ├── config/
-│   │   └── VoiceGatewayConfig.java          # @ConfigMapping for SIP, RTP, audio, and AI settings
+│   │   └── VoiceGatewayConfig.java          # @ConfigMapping for SIP, RTP, audio, AI, RAG & session logging
 │   ├── sip/
 │   │   ├── SipMessage.java                  # RFC 3261 request/response model
 │   │   ├── SipParser.java                   # Zero-dependency SIP parser & response builder
@@ -103,20 +106,26 @@ For the in-depth architectural specification, sequence diagrams, and detailed te
 │   │   └── VoiceActivityDetector.java       # Energy-based VAD & barge-in detector
 │   ├── session/
 │   │   ├── CallSession.java                 # Active call coordinator & audio router
-│   │   └── CallSessionManager.java          # Session registry & orchestrator
+│   │   ├── CallSessionManager.java          # Session registry & orchestrator
+│   │   └── ConversationSessionLogger.java   # Async per-call JSONL conversation & RAG logger
 │   ├── ai/
 │   │   ├── AiVoiceSession.java              # Streaming AI pipeline interface
 │   │   ├── AiVoicePipelineFactory.java      # Pipeline provider selector
 │   │   ├── EchoAiVoicePipeline.java         # Loopback test responder with chime
 │   │   ├── OpenAiRealtimeVoicePipeline.java # OpenAI Realtime WebSocket client
+│   │   ├── knowledge/
+│   │   │   ├── KnowledgeRetriever.java      # Async per-turn knowledge retrieval interface
+│   │   │   ├── MarkdownSection.java         # Immutable scored Markdown section record
+│   │   │   ├── MarkdownSectionScorer.java   # German-friendly lexical section scorer
+│   │   │   └── FileSystemMarkdownRetriever.java # On-demand streaming external FS retriever
 │   │   └── mistral/
 │   │       ├── ChatMessage.java             # Immutable chat turn record
 │   │       ├── MistralChatStreamClient.java # Non-blocking Chat Completions SSE client
-│   │       ├── MistralPromptComposer.java   # Spoken system prompt + static context seam
+│   │       ├── MistralPromptComposer.java   # Spoken system prompt + per-turn RAG context composer
 │   │       ├── MistralRealtimeSttSession.java # Pre-warmed VAD-gated STT WebSocket
 │   │       ├── MistralRealtimeTtsSession.java # Persistent Realtime TTS WebSocket
 │   │       ├── MistralUriHelper.java        # HTTP/WebSocket endpoint resolver
-│   │       └── MistralVoicePipeline.java    # Cascaded STT -> LLM -> TTS orchestrator
+│   │       └── MistralVoicePipeline.java    # Cascaded STT -> RAG -> LLM -> TTS orchestrator
 │   └── api/
 │       ├── CallStatusResource.java          # REST API (/api/calls)
 │       └── VoiceGatewayHealthCheck.java     # Health probe (/q/health/ready)
@@ -124,12 +133,16 @@ For the in-depth architectural specification, sequence diagrams, and detailed te
 │   └── application.properties               # Gateway configuration
 └── src/test/java/com/landvoigtit/
     ├── SipCallFlowIntegrationTest.java      # End-to-end SIP/RTP call flow test
-    ├── ai/mistral/MistralPromptComposerTest.java # Static prompt composition tests
-    ├── ai/mistral/MistralVoicePipelineTest.java  # Mock WS/SSE pipeline & barge-in tests
+    ├── ai/knowledge/FileSystemMarkdownRetrieverTest.java # On-demand external FS RAG tests
+    ├── ai/knowledge/MarkdownSectionScorerTest.java       # German normalization & scoring tests
+    ├── ai/mistral/MistralPromptComposerTest.java         # Static & per-turn RAG prompt tests
+    ├── ai/mistral/MistralRealtimeTtsSessionTest.java     # TTS reconnect, close & mid-turn replay tests
+    ├── ai/mistral/MistralVoicePipelineTest.java          # Mock WS/SSE pipeline, RAG & JSONL tests
     ├── audio/G711CodecTest.java             # G.711 codec roundtrip & silence tests
     ├── audio/PcmCodecTest.java              # pcm_s16le & pcm_f32le boundary/resampling tests
     ├── audio/VoiceActivityDetectorTest.java # VAD state machine tests
     ├── rtp/RtpPacketTest.java               # RTP packet encoding/decoding tests
+    ├── session/ConversationSessionLoggerTest.java # Per-call JSONL session logger tests
     └── sip/SipParserAndSdpTest.java         # SIP parsing & SDP negotiation tests
 ```
 
@@ -188,6 +201,92 @@ Edit `src/main/resources/application.properties`:
 | `voice.ai.mistral.additional-prompt` | *(built-in static German context)* | Static additional prompt context appended to the system prompt |
 | `voice.ai.mistral.max-history-turns` | `10` | Maximum user/assistant turn pairs kept in per-call history |
 | `voice.ai.mistral.min-speech-ms` | `240` | Minimum caller speech duration (ms) before triggering LLM |
+| `voice.ai.knowledge.enabled` | `false` | Enable on-demand per-turn Markdown RAG retrieval (Mistral pipeline) |
+| `voice.ai.knowledge.directory` | *(unset)* | External filesystem directory containing `.md` knowledge files |
+| `voice.ai.knowledge.max-depth` | `5` | Maximum directory recursion depth when scanning `.md` files |
+| `voice.ai.knowledge.max-file-bytes` | `1048576` | Safety size cap per `.md` file in bytes (`1 MB`) |
+| `voice.ai.knowledge.max-sections` | `3` | Maximum top-scoring Markdown sections injected per turn |
+| `voice.ai.knowledge.max-section-chars` | `1500` | Maximum characters retained per section |
+| `voice.ai.knowledge.max-context-chars` | `4000` | Total injected RAG character budget per turn |
+| `voice.ai.knowledge.min-score` | `1.0` | Minimum lexical match score required to inject a section |
+| `voice.session-log.enabled` | `false` | Enable per-call JSONL conversation & RAG audit logging |
+| `voice.session-log.directory` | *(unset)* | Directory where per-call `.jsonl` session logs are written |
+| `voice.session-log.include-rag-content` | `false` | Include full injected Markdown section text inside `rag_retrieval` JSONL events |
+
+---
+
+## 📚 Setting Up On-Demand Markdown RAG & Session Logging
+
+The Mistral voice pipeline supports **per-turn Markdown section retrieval** directly from an external filesystem directory — **without preloading `.md` files into memory** and without any external vector database (see [ADR-0007](docs/adr/0007-on-demand-markdown-section-retrieval.md)).
+
+### How It Works
+1. After each caller utterance is transcribed by Mistral STT, `FileSystemMarkdownRetriever` scans the configured directory asynchronously on a virtual thread (`md-rag-*`, never blocking the Vert.x event loop).
+2. Each `.md` file is streamed line-by-line and split into sections by Markdown headings (`#`, `##`, `###`, etc.). YAML frontmatter (`--- ... ---`), hidden files/folders (`.` prefix), symlinks, and headings inside fenced code blocks are ignored automatically.
+3. Sections are scored against the caller's transcript using German-friendly normalization (`ä/ae`, `ö/oe`, `ü/ue`, `ß/ss`, stop-word filtering, heading boost, and compound word matching).
+4. Only the top `max-sections` exceeding `min-score` (within `max-context-chars`) are transiently injected into the current turn's system prompt via `MistralPromptComposer.composeTurnSystemPrompt(...)` — they are **never** stored in `conversationHistory`, and irrelevant greetings inject zero extra tokens.
+5. Because files are read on demand, **editing, adding, or deleting `.md` files on disk takes effect immediately on the very next spoken turn** with no restart required.
+
+### 1. Organize Your Markdown Knowledge Directory
+Keep domain `.md` files in an external directory outside the Git repository (e.g. `../rag-data` or `/etc/sip-agent/rag-data`). Clear headings improve retrieval accuracy because heading and filename terms receive a `3x` weight boost:
+
+```markdown
+# Schusszeiten
+
+## Rehwild
+- Klasse III Bock: 01.05. bis 30.09.
+- Schmalreh: 01.05. bis 31.12.
+- Geiss und Kitz: 16.08. bis 31.12.
+
+## Rotwild
+- Tier, Kalb: 16.07. bis 31.12.
+```
+
+### 2. Enable RAG, Welcome Message & Session Logging
+Add the following to your local `.env` (git-ignored), environment variables, or external Quarkus config (`-Dquarkus.config.locations=...` or `-Dvoice.ai.mistral.greeting-message=...`):
+
+```dotenv
+# On-demand Markdown RAG (external filesystem)
+voice.ai.knowledge.enabled=true
+voice.ai.knowledge.directory=/absolute/path/to/rag-data
+
+# Optional: custom welcome greeting spoken on call pickup (requires app restart on change)
+voice.ai.mistral.greeting-message=Grüss Gott! Wie kann ich Ihnen helfen?
+
+# Optional: per-call JSONL conversation & RAG audit logs
+voice.session-log.enabled=true
+voice.session-log.directory=/absolute/path/to/session-logs
+# Set true to also store the full injected Markdown text in each rag_retrieval event
+voice.session-log.include-rag-content=false
+```
+
+> **Note:** While edits to `.md` files in `voice.ai.knowledge.directory` take effect immediately on the next spoken turn, `voice.ai.mistral.greeting-message` is read by Quarkus at startup and requires restarting the app after changes.
+>
+> **Tip (Docker / containers):** Mount your external Markdown folder read-only (`-v /host/rag-data:/data/rag:ro`) and your session log folder read-write (`-v /host/session-logs:/data/session-logs`), then pass `-e VOICE_AI_KNOWLEDGE_ENABLED=true -e VOICE_AI_KNOWLEDGE_DIRECTORY=/data/rag -e VOICE_AI_MISTRAL_GREETING_MESSAGE="Grüss Gott! Wie kann ich Ihnen helfen?" -e VOICE_SESSION_LOG_ENABLED=true -e VOICE_SESSION_LOG_DIRECTORY=/data/session-logs`.
+
+### 3. Tuning Retrieval Parameters
+- **Too few matches?** Lower `voice.ai.knowledge.min-score` slightly (e.g., `0.8`) or add domain synonyms to your Markdown section headings.
+- **Too much context / slower LLM TTFT?** Lower `voice.ai.knowledge.max-sections` (e.g., `2`) or `voice.ai.knowledge.max-context-chars` (e.g., `2500`).
+- **Large Markdown files?** Keep individual sections concise (`<= 1500` chars) with descriptive `##` subheadings so only the relevant facts are injected per turn.
+
+### 4. Inspecting Console & Per-Call JSONL Logs
+On each spoken turn, the console logs show the exact retrieved sections, scores, character counts, and latency:
+
+```text
+INFO  [MistralVoicePipeline] (vert.x-eventloop-thread-0) [call-123] Caller transcript (turn 1): Wann sind die Schusszeiten fuer Rehwild?
+INFO  [MistralVoicePipeline] (md-rag-0) [call-123] RAG turn 1 matched 1 section(s) in 1 ms (231 chars): [schusszeiten.md#Rehwild (score=7.50, 231c)]
+INFO  [MistralVoicePipeline] (vert.x-eventloop-thread-2) [call-123] Mistral reply (turn 1, 412 ms): ...
+```
+
+When `voice.session-log.enabled=true`, each call also writes a dedicated `<yyyyMMdd-HHmmss>_<callId>.jsonl` file:
+
+```json
+{"timestamp":"2026-11-30T11:05:01.123Z","callId":"call-123","event":"call_started","provider":"mistral","from":"sip:caller@lan","to":"sip:agent@lan","payloadType":8}
+{"timestamp":"2026-11-30T11:05:01.130Z","callId":"call-123","event":"greeting","text":"Guten Tag! Wie kann ich Ihnen helfen?"}
+{"timestamp":"2026-11-30T11:05:05.410Z","callId":"call-123","event":"caller_transcript","turnId":1,"text":"Wann sind die Schusszeiten fuer Rehwild?"}
+{"timestamp":"2026-11-30T11:05:05.412Z","callId":"call-123","event":"rag_retrieval","turnId":1,"query":"Wann sind die Schusszeiten fuer Rehwild?","elapsedMs":2,"superseded":false,"matchCount":1,"sections":[{"sourceFile":"schusszeiten.md","headingPath":"Rehwild","score":7.5,"chars":231}]}
+{"timestamp":"2026-11-30T11:05:05.824Z","callId":"call-123","event":"assistant_reply","turnId":1,"elapsedMs":412,"text":"..."}
+{"timestamp":"2026-11-30T11:05:12.000Z","callId":"call-123","event":"call_ended","durationMs":10877}
+```
 
 ---
 

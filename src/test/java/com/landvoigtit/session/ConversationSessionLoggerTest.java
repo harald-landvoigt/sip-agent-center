@@ -1,0 +1,120 @@
+package com.landvoigtit.session;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.landvoigtit.ai.knowledge.MarkdownSection;
+import com.landvoigtit.config.VoiceGatewayConfig;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Optional;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ConversationSessionLoggerTest {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @TempDir
+    Path tempDir;
+
+    @Test
+    void testWritesStructuredJsonlEventsIncludingRagMetadata() throws Exception {
+        final ConversationSessionLogger logger = new ConversationSessionLogger(
+                createConfig(true, tempDir.toString(), false)
+        );
+        final ConversationSessionLogger.SessionLogHandle handle = logger.openSession("call-42@192.168.1.38");
+
+        handle.logCallStarted("mistral", "sip:caller@lan", "sip:agent@lan", 8);
+        handle.logGreeting("Guten Tag!");
+        handle.logCallerTranscript(1L, "Wann sind die Schusszeiten fuer Rehwild?");
+        handle.logRagRetrieval(
+                1L,
+                "Wann sind die Schusszeiten fuer Rehwild?",
+                List.of(new MarkdownSection("schusszeiten.md", "Rehwild", "Klasse drei Bock 01.05 bis 30.09", 7.25)),
+                3L,
+                false,
+                null
+        );
+        handle.logAssistantReply(1L, "Ab erstem Mai.", 420L);
+        handle.logBargeIn(2L);
+        handle.logCallEnded(5000L);
+        logger.shutdown();
+
+        final List<Path> files;
+        try (Stream<Path> list = Files.list(tempDir)) {
+            files = list.toList();
+        }
+        assertEquals(1, files.size());
+        assertTrue(files.get(0).getFileName().toString().endsWith("_call-42_192.168.1.38.jsonl"));
+
+        final List<String> lines = Files.readAllLines(files.get(0), StandardCharsets.UTF_8);
+        assertEquals(7, lines.size());
+
+        final JsonNode ragEvent = MAPPER.readTree(lines.get(3));
+        assertEquals("rag_retrieval", ragEvent.path("event").asText());
+        assertEquals(1, ragEvent.path("matchCount").asInt());
+        assertEquals(3L, ragEvent.path("elapsedMs").asLong());
+        assertFalse(ragEvent.path("superseded").asBoolean());
+        assertEquals("schusszeiten.md", ragEvent.path("sections").get(0).path("sourceFile").asText());
+        assertEquals("Rehwild", ragEvent.path("sections").get(0).path("headingPath").asText());
+        assertFalse(ragEvent.path("sections").get(0).has("content"), "content should be omitted when includeRagContent=false");
+    }
+
+    @Test
+    void testIncludeRagContentFlagSerializesFullSectionText() throws Exception {
+        final ConversationSessionLogger logger = new ConversationSessionLogger(
+                createConfig(true, tempDir.toString(), true)
+        );
+        final ConversationSessionLogger.SessionLogHandle handle = logger.openSession("call-content");
+        handle.logRagRetrieval(
+                1L,
+                "Brunftzeit",
+                List.of(new MarkdownSection("rehwild-rag.md", "Fortpflanzung", "Mitte Juli bis Mitte August.", 5.0)),
+                1L,
+                false,
+                null
+        );
+        logger.shutdown();
+
+        final Path logFile;
+        try (Stream<Path> list = Files.list(tempDir)) {
+            logFile = list.findFirst().orElseThrow();
+        }
+        final JsonNode ragEvent = MAPPER.readTree(Files.readAllLines(logFile, StandardCharsets.UTF_8).get(0));
+        assertEquals("Mitte Juli bis Mitte August.", ragEvent.path("sections").get(0).path("content").asText());
+    }
+
+    @Test
+    void testDisabledLoggerCreatesNoFiles() throws Exception {
+        final ConversationSessionLogger logger = new ConversationSessionLogger(
+                createConfig(false, tempDir.toString(), false)
+        );
+        final ConversationSessionLogger.SessionLogHandle handle = logger.openSession("disabled-call");
+        handle.logCallStarted("mistral", "a", "b", 8);
+        handle.logCallEnded(10L);
+        logger.shutdown();
+
+        try (Stream<Path> list = Files.list(tempDir)) {
+            assertEquals(0L, list.count());
+        }
+    }
+
+    private static VoiceGatewayConfig.SessionLogConfig createConfig(
+            final boolean enabled,
+            final String directory,
+            final boolean includeRagContent) {
+        return new VoiceGatewayConfig.SessionLogConfig() {
+            @Override public boolean enabled() { return enabled; }
+            @Override public Optional<String> directory() { return Optional.ofNullable(directory); }
+            @Override public boolean includeRagContent() { return includeRagContent; }
+        };
+    }
+}
