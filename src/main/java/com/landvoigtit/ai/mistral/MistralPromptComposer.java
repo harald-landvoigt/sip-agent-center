@@ -1,6 +1,9 @@
 package com.landvoigtit.ai.mistral;
 
+import com.landvoigtit.ai.knowledge.MarkdownSection;
 import com.landvoigtit.config.VoiceGatewayConfig;
+
+import java.util.List;
 
 /**
  * Composes the system prompt for the Mistral voice assistant.
@@ -51,5 +54,39 @@ public final class MistralPromptComposer {
         }
 
         return safeBase + "\n\nZusaetzlicher Kontext und Anweisungen:\n" + additionalPrompt.trim();
+    }
+
+    /**
+     * Composes the per-turn system prompt by transiently appending retrieved Markdown sections.
+     * Retrieved sections are never persisted in conversation history.
+     */
+    public static String composeTurnSystemPrompt(
+            final String baseSystemPrompt,
+            final List<MarkdownSection> retrievedSections) {
+        final String safeBase = (baseSystemPrompt == null || baseSystemPrompt.isBlank())
+                ? DEFAULT_SYSTEM_PROMPT
+                : baseSystemPrompt.trim();
+
+        if (retrievedSections == null || retrievedSections.isEmpty()) {
+            return safeBase;
+        }
+
+        final StringBuilder prompt = new StringBuilder(safeBase);
+        prompt.append("\n\nRelevante Referenzdaten aus Dokumenten ")
+                .append("(nur als Faktenbasis fuer diese Anfrage verwenden; ")
+                .append("antworte weiterhin ausschliesslich in kurzem, gesprochenem Fliesstext ohne Markdown):");
+
+        for (final MarkdownSection section : retrievedSections) {
+            if (section == null || section.content() == null || section.content().isBlank()) {
+                continue;
+            }
+            prompt.append("\n\n[Quelle: ")
+                    .append(section.sourceFile())
+                    .append(" | Abschnitt: ")
+                    .append(section.headingPath())
+                    .append("]\n")
+                    .append(section.content().trim());
+        }
+        return prompt.toString();
     }
 }

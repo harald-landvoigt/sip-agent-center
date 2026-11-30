@@ -1,7 +1,11 @@
 package com.landvoigtit.ai.mistral;
 
+import com.landvoigtit.ai.knowledge.MarkdownSection;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -32,7 +36,29 @@ class MistralPromptComposerTest {
     void testComposeWithBlankAdditionalPromptOmitsSection() {
         final String prompt = MistralPromptComposer.composeSystemPrompt("Basisprompt", "   ");
 
-        assertTrue(prompt.equals("Basisprompt"));
+        assertEquals("Basisprompt", prompt);
         assertFalse(prompt.contains("Zusaetzlicher Kontext"));
+    }
+
+    @Test
+    void testComposeTurnSystemPromptAppendsRetrievedSections() {
+        final List<MarkdownSection> sections = List.of(
+                new MarkdownSection("kontakt.md", "Standort > Wien", "Unser Buero liegt am Stephansplatz 1.", 4.5)
+        );
+
+        final String turnPrompt = MistralPromptComposer.composeTurnSystemPrompt("Basisprompt", sections);
+
+        assertTrue(turnPrompt.startsWith("Basisprompt"));
+        assertTrue(turnPrompt.contains("Relevante Referenzdaten aus Dokumenten"));
+        assertTrue(turnPrompt.contains("[Quelle: kontakt.md | Abschnitt: Standort > Wien]"));
+        assertTrue(turnPrompt.contains("Stephansplatz 1"));
+    }
+
+    @Test
+    void testComposeTurnSystemPromptReturnsBaseWhenNoSectionsRetrieved() {
+        final String turnPrompt = MistralPromptComposer.composeTurnSystemPrompt("Basisprompt", List.of());
+
+        assertEquals("Basisprompt", turnPrompt);
+        assertFalse(turnPrompt.contains("Relevante Referenzdaten"));
     }
 }

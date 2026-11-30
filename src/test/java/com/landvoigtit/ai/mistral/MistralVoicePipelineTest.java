@@ -2,6 +2,7 @@ package com.landvoigtit.ai.mistral;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.landvoigtit.ai.knowledge.FileSystemMarkdownRetriever;
 import com.landvoigtit.audio.PcmCodec;
 import com.landvoigtit.audio.VoiceActivityDetector;
 import com.landvoigtit.audio.VoiceActivityDetector.VadState;
@@ -9,6 +10,7 @@ import com.landvoigtit.config.VoiceGatewayConfig;
 import com.landvoigtit.rtp.RtpEndpointSession;
 import com.landvoigtit.rtp.RtpPortPool;
 import com.landvoigtit.session.CallSession;
+import com.landvoigtit.session.ConversationSessionLogger;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
@@ -16,7 +18,11 @@ import io.vertx.core.http.ServerWebSocket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
@@ -27,6 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MistralVoicePipelineTest {
@@ -142,6 +149,88 @@ class MistralVoicePipelineTest {
         } finally {
             callSession.close();
         }
+    }
+
+    @Test
+    void testPerTurnMarkdownSectionRetrievalInjectsOnlyMatchingSection(
+            @TempDir final Path knowledgeDir,
+            @TempDir final Path sessionLogDir) throws Exception {
+        Files.writeString(knowledgeDir.resolve("standort.md"), """
+                # Standort und Anfahrt
+                ## Adresse
+                Wir befinden uns in der Mariahilfer Strasse 100 in 1060 Wien.
+
+                ## Kantine
+                Das Mittagsmenue wechselt jeden Dienstag.
+                """, StandardCharsets.UTF_8);
+
+        final VoiceGatewayConfig config = createTestConfig(serverPort, true, knowledgeDir.toString(), sessionLogDir.toString());
+        final FileSystemMarkdownRetriever retriever = new FileSystemMarkdownRetriever(config);
+        final ConversationSessionLogger sessionLogger = new ConversationSessionLogger(config);
+        final RtpPortPool portPool = new RtpPortPool();
+        final RtpEndpointSession rtpSession = new RtpEndpointSession(
+                "mistral-rag-call", vertx, 18010, "127.0.0.1", 18012, 8, payload -> {}
+        );
+        rtpSession.start().get(5, TimeUnit.SECONDS);
+
+        final CallSession callSession = new CallSession(
+                "mistral-rag-call",
+                "sip:caller@test",
+                "sip:agent@test",
+                "local-tag",
+                8,
+                rtpSession,
+                portPool,
+                new VoiceActivityDetector(350.0, 600, 20)
+        );
+
+        final MistralVoicePipeline pipeline = new MistralVoicePipeline(
+                vertx,
+                config,
+                retriever,
+                sessionLogger.openSession(callSession.getCallId())
+        );
+        callSession.setAiSession(pipeline);
+
+        try {
+            pipeline.start(callSession);
+            assertTrue(greetingSynthesizedLatch.await(5, TimeUnit.SECONDS));
+
+            final byte[] dummyG711 = new byte[160];
+            final short[] voiceFrame = new short[160];
+            for (int i = 0; i < voiceFrame.length; i++) {
+                voiceFrame[i] = 2000;
+            }
+
+            pipeline.onCallerAudio(dummyG711, voiceFrame, VadState.SPEECH_STARTED);
+            for (int i = 0; i < 13; i++) {
+                pipeline.onCallerAudio(dummyG711, voiceFrame, VadState.SPEECH_ACTIVE);
+            }
+            pipeline.onCallerAudio(dummyG711, voiceFrame, VadState.SPEECH_ENDED);
+
+            assertTrue(replySynthesizedLatch.await(5, TimeUnit.SECONDS), "LLM reply was not streamed to TTS");
+            final String sentSystemPrompt = capturedSystemPrompt.get();
+            assertTrue(sentSystemPrompt.contains("Mariahilfer Strasse 100"),
+                    "Expected matching Markdown section in system prompt, got: " + sentSystemPrompt);
+            assertFalse(sentSystemPrompt.contains("Mittagsmenue"),
+                    "Unrelated Markdown section should not be injected into system prompt");
+        } finally {
+            callSession.close();
+            sessionLogger.shutdown();
+        }
+
+        final List<Path> logFiles;
+        try (var stream = Files.list(sessionLogDir)) {
+            logFiles = stream.toList();
+        }
+        assertEquals(1, logFiles.size(), "Expected one per-call JSONL session log file");
+        final String logContent = Files.readString(logFiles.get(0), StandardCharsets.UTF_8);
+        assertTrue(logContent.contains("\"event\":\"call_started\""));
+        assertTrue(logContent.contains("\"event\":\"caller_transcript\""));
+        assertTrue(logContent.contains("\"event\":\"rag_retrieval\""));
+        assertTrue(logContent.contains("standort.md"));
+        assertTrue(logContent.contains("\"event\":\"assistant_reply\""));
+        assertTrue(logContent.contains("\"event\":\"call_ended\""));
     }
 
     private void handleWebSocket(final ServerWebSocket ws) {
@@ -276,6 +365,14 @@ class MistralVoicePipelineTest {
     }
 
     private static VoiceGatewayConfig createTestConfig(final int port) {
+        return createTestConfig(port, false, null, null);
+    }
+
+    private static VoiceGatewayConfig createTestConfig(
+            final int port,
+            final boolean knowledgeEnabled,
+            final String knowledgeDir,
+            final String sessionLogDir) {
         final String httpUrl = "http://127.0.0.1:" + port;
         final String wsUrl = "ws://127.0.0.1:" + port;
 
@@ -295,6 +392,17 @@ class MistralVoicePipelineTest {
             @Override public int minSpeechMs() { return 240; }
         };
 
+        final VoiceGatewayConfig.KnowledgeConfig knowledge = new VoiceGatewayConfig.KnowledgeConfig() {
+            @Override public boolean enabled() { return knowledgeEnabled; }
+            @Override public Optional<String> directory() { return Optional.ofNullable(knowledgeDir); }
+            @Override public int maxDepth() { return 5; }
+            @Override public long maxFileBytes() { return 1_048_576L; }
+            @Override public int maxSections() { return 3; }
+            @Override public int maxSectionChars() { return 1500; }
+            @Override public int maxContextChars() { return 4000; }
+            @Override public double minScore() { return 1.0; }
+        };
+
         final VoiceGatewayConfig.AiConfig ai = new VoiceGatewayConfig.AiConfig() {
             @Override public String provider() { return "mistral"; }
             @Override public Optional<String> wsUrl() { return Optional.empty(); }
@@ -302,6 +410,7 @@ class MistralVoicePipelineTest {
             @Override public String model() { return "mistral-small-latest"; }
             @Override public Optional<String> systemPrompt() { return Optional.empty(); }
             @Override public VoiceGatewayConfig.MistralConfig mistral() { return mistral; }
+            @Override public VoiceGatewayConfig.KnowledgeConfig knowledge() { return knowledge; }
         };
 
         final VoiceGatewayConfig.RtpConfig rtp = new VoiceGatewayConfig.RtpConfig() {
@@ -310,11 +419,18 @@ class MistralVoicePipelineTest {
             @Override public int ptimeMs() { return 20; }
         };
 
+        final VoiceGatewayConfig.SessionLogConfig sessionLog = new VoiceGatewayConfig.SessionLogConfig() {
+            @Override public boolean enabled() { return sessionLogDir != null; }
+            @Override public Optional<String> directory() { return Optional.ofNullable(sessionLogDir); }
+            @Override public boolean includeRagContent() { return false; }
+        };
+
         return new VoiceGatewayConfig() {
             @Override public SipConfig sip() { return null; }
             @Override public RtpConfig rtp() { return rtp; }
             @Override public AudioConfig audio() { return null; }
             @Override public AiConfig ai() { return ai; }
+            @Override public SessionLogConfig sessionLog() { return sessionLog; }
         };
     }
 }

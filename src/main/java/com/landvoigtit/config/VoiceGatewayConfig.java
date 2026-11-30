@@ -11,6 +11,17 @@ public interface VoiceGatewayConfig {
     RtpConfig rtp();
     AudioConfig audio();
     AiConfig ai();
+    SessionLogConfig sessionLog();
+
+    interface SessionLogConfig {
+        @WithDefault("false")
+        boolean enabled();
+
+        Optional<String> directory();
+
+        @WithDefault("false")
+        boolean includeRagContent();
+    }
 
     interface SipConfig {
         @WithDefault("0.0.0.0")
@@ -58,6 +69,33 @@ public interface VoiceGatewayConfig {
         Optional<String> systemPrompt();
 
         MistralConfig mistral();
+
+        KnowledgeConfig knowledge();
+    }
+
+    interface KnowledgeConfig {
+        @WithDefault("false")
+        boolean enabled();
+
+        Optional<String> directory();
+
+        @WithDefault("5")
+        int maxDepth();
+
+        @WithDefault("1048576")
+        long maxFileBytes();
+
+        @WithDefault("3")
+        int maxSections();
+
+        @WithDefault("1500")
+        int maxSectionChars();
+
+        @WithDefault("4000")
+        int maxContextChars();
+
+        @WithDefault("1.0")
+        double minScore();
     }
 
     interface MistralConfig {
