@@ -1,0 +1,31 @@
+services:
+  sip-agent-center:
+    image: ghcr.io/harald-landvoigt/sip-agent-center:${IMAGE_TAG:-latest}
+    container_name: sip-agent-center
+    restart: unless-stopped
+    # Host networking avoids Docker NAT/conntrack overhead across the 10000-10200 UDP RTP port range
+    network_mode: host
+    env_file:
+      - .env
+    environment:
+      QUARKUS_HTTP_HOST: "0.0.0.0"
+      QUARKUS_HTTP_PORT: "${QUARKUS_HTTP_PORT:-8080}"
+      VOICE_SIP_HOST: "0.0.0.0"
+      VOICE_SIP_PORT: "${VOICE_SIP_PORT:-5060}"
+      VOICE_AI_KNOWLEDGE_DIRECTORY: "/data/rag"
+      VOICE_SESSION_LOG_DIRECTORY: "/data/session-logs"
+    volumes:
+      - ${RAG_DATA_DIR:-./rag-data}:/data/rag:ro
+      - ${SESSION_LOG_DIR:-./session-logs}:/data/session-logs:rw
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:${QUARKUS_HTTP_PORT:-8080}/q/health/ready || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

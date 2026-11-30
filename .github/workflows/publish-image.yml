@@ -1,0 +1,56 @@
+name: Build & Publish Container Image
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Run tests (Pull Request)
+        if: github.event_name == 'pull_request'
+        run: ./mvnw -B verify
+
+      - name: Determine image metadata
+        if: github.event_name != 'pull_request'
+        id: meta
+        run: |
+          OWNER_LOWER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "owner=${OWNER_LOWER}" >> "$GITHUB_OUTPUT"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build & Push multi-arch image to GHCR via Quarkus Jib
+        if: github.event_name != 'pull_request'
+        run: |
+          ./mvnw -B package \
+            -Dquarkus.container-image.push=true \
+            -Dquarkus.container-image.group="${{ steps.meta.outputs.owner }}" \
+            -Dquarkus.container-image.tag="${{ steps.meta.outputs.tag }}" \
+            -Dquarkus.container-image.additional-tags=latest \
+            -Dquarkus.container-image.username="${{ github.actor }}" \
+            -Dquarkus.container-image.password="${{ secrets.GITHUB_TOKEN }}" \
+            -Dquarkus.jib.platforms=linux/amd64,linux/arm64 \
+            -Dquarkus.container-image.labels."org.opencontainers.image.revision"="${{ github.sha }}"
