@@ -1,16 +1,16 @@
 package com.landvoigtit.ai;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import com.landvoigtit.audio.VoiceActivityDetector.VadState;
 import com.landvoigtit.config.VoiceGatewayConfig;
 import com.landvoigtit.session.CallSession;
 import io.vertx.core.Vertx;
-import io.vertx.core.http.HttpClient;
-import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.WebSocket;
+import io.vertx.core.http.WebSocketClient;
+import io.vertx.core.http.WebSocketClientOptions;
 import io.vertx.core.http.WebSocketConnectOptions;
 import org.jboss.logging.Logger;
 
@@ -31,7 +31,7 @@ public class OpenAiRealtimeVoicePipeline implements AiVoiceSession {
     private final VoiceGatewayConfig config;
     private CallSession callSession;
 
-    private HttpClient httpClient;
+    private WebSocketClient webSocketClient;
     private WebSocket webSocket;
     private final AtomicBoolean connected = new AtomicBoolean(false);
 
@@ -61,8 +61,8 @@ public class OpenAiRealtimeVoicePipeline implements AiVoiceSession {
             final String path = (uri.getRawPath() != null ? uri.getRawPath() : "/")
                     + (uri.getRawQuery() != null ? "?" + uri.getRawQuery() : "");
 
-            final HttpClientOptions clientOptions = new HttpClientOptions().setSsl(isSsl);
-            httpClient = vertx.createHttpClient(clientOptions);
+            final WebSocketClientOptions clientOptions = new WebSocketClientOptions().setSsl(isSsl);
+            webSocketClient = vertx.createWebSocketClient(clientOptions);
 
             final WebSocketConnectOptions wsOptions = new WebSocketConnectOptions()
                     .setHost(host)
@@ -72,7 +72,7 @@ public class OpenAiRealtimeVoicePipeline implements AiVoiceSession {
                     .addHeader("Authorization", "Bearer " + apiKey)
                     .addHeader("OpenAI-Beta", "realtime=v1");
 
-            httpClient.webSocket(wsOptions).onComplete(ar -> {
+            webSocketClient.connect(wsOptions).onComplete(ar -> {
                 if (ar.succeeded()) {
                     webSocket = ar.result();
                     connected.set(true);
@@ -136,10 +136,10 @@ public class OpenAiRealtimeVoicePipeline implements AiVoiceSession {
     private void handleInboundWsMessage(final String text) {
         try {
             final JsonNode json = MAPPER.readTree(text);
-            final String type = json.path("type").asText();
+            final String type = json.path("type").asString("");
 
             if ("response.audio.delta".equals(type)) {
-                final String deltaBase64 = json.path("delta").asText();
+                final String deltaBase64 = json.path("delta").asString("");
                 if (deltaBase64 != null && !deltaBase64.isEmpty()) {
                     final byte[] audioBytes = Base64.getDecoder().decode(deltaBase64);
                     callSession.sendOutboundG711Audio(audioBytes);
@@ -200,10 +200,10 @@ public class OpenAiRealtimeVoicePipeline implements AiVoiceSession {
                 webSocket.close();
             } catch (Exception ignored) {}
         }
-        if (httpClient != null) {
+        if (webSocketClient != null) {
             try {
-                httpClient.close();
-            } catch (Exception ignored) {}
+                webSocketClient.close();
+            } catch (final Exception ignored) {}
         }
     }
 }

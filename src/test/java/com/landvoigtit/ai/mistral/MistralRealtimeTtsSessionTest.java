@@ -1,7 +1,7 @@
 package com.landvoigtit.ai.mistral;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.landvoigtit.audio.PcmCodec;
 import com.landvoigtit.config.VoiceGatewayConfig;
 import io.vertx.core.Vertx;
@@ -320,7 +320,7 @@ class MistralRealtimeTtsSessionTest {
     private static String extractField(final String jsonText, final String field) {
         try {
             final JsonNode node = MAPPER.readTree(jsonText);
-            return node.path(field).asText("");
+            return node.path(field).asString("");
         } catch (final Exception e) {
             return "";
         }

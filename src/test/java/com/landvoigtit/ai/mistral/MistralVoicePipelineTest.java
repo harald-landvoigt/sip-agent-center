@@ -1,7 +1,7 @@
 package com.landvoigtit.ai.mistral;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.landvoigtit.ai.knowledge.FileSystemMarkdownRetriever;
 import com.landvoigtit.audio.PcmCodec;
 import com.landvoigtit.audio.VoiceActivityDetector;
@@ -250,10 +250,10 @@ class MistralVoicePipelineTest {
         ws.textMessageHandler(msg -> {
             try {
                 final JsonNode json = MAPPER.readTree(msg);
-                final String type = json.path("type").asText("");
+                final String type = json.path("type").asString("");
                 switch (type) {
                     case "session.update" -> {
-                        capturedSttLanguage.set(json.path("session").path("language").asText(""));
+                        capturedSttLanguage.set(json.path("session").path("language").asString(""));
                         ws.writeTextMessage("""
                                 {"type":"session.updated","session":{}}""");
                     }
@@ -280,19 +280,19 @@ class MistralVoicePipelineTest {
         ws.textMessageHandler(msg -> {
             try {
                 final JsonNode json = MAPPER.readTree(msg);
-                final String type = json.path("type").asText("");
+                final String type = json.path("type").asString("");
                 switch (type) {
                     case "session.update" -> {
                         final JsonNode sessionNode = json.path("session");
                         if (sessionNode.has("model") || sessionNode.has("audio_format")) {
                             ttsUpdateHadForbiddenFields.set(true);
                         }
-                        capturedTtsVoiceId.set(sessionNode.path("voice_id").asText(""));
-                        capturedTtsResponseFormat.set(sessionNode.path("response_format").asText(""));
+                        capturedTtsVoiceId.set(sessionNode.path("voice_id").asString(""));
+                        capturedTtsResponseFormat.set(sessionNode.path("response_format").asString(""));
                         ws.writeTextMessage("""
                                 {"type":"session.updated","session":{}}""");
                     }
-                    case "input_text.append" -> currentTurnText.append(json.path("text").asText(""));
+                    case "input_text.append" -> currentTurnText.append(json.path("text").asString(""));
                     case "input_text.flush" -> {
                         final String spoken = currentTurnText.toString();
                         currentTurnText.setLength(0);
@@ -329,7 +329,7 @@ class MistralVoicePipelineTest {
                 final JsonNode json = MAPPER.readTree(body.toString());
                 final JsonNode messages = json.path("messages");
                 if (messages.isArray() && !messages.isEmpty()) {
-                    capturedSystemPrompt.set(messages.get(0).path("content").asText(""));
+                    capturedSystemPrompt.set(messages.get(0).path("content").asString(""));
                 }
             } catch (final Exception ignored) {
                 // Ignore parse issue

@@ -75,7 +75,7 @@ public class RtpEndpointSession implements AutoCloseable {
         final CompletableFuture<Void> future = new CompletableFuture<>();
 
         datagramSocket = vertx.createDatagramSocket();
-        datagramSocket.listen(localPort, "0.0.0.0", ar -> {
+        datagramSocket.listen(localPort, "0.0.0.0").onComplete(ar -> {
             if (ar.succeeded()) {
                 LOG.infof("[%s] RTP socket bound to port %d", sessionId, localPort);
 
@@ -200,7 +200,7 @@ public class RtpEndpointSession implements AutoCloseable {
         final RtpPacket rtp = new RtpPacket(payloadType, sequenceNumber, timestamp, ssrc, frame);
         final byte[] encoded = rtp.encode();
 
-        datagramSocket.send(Buffer.buffer(encoded), remotePort, remoteHost, ar -> {
+        datagramSocket.send(Buffer.buffer(encoded), remotePort, remoteHost).onComplete(ar -> {
             if (ar.failed()) {
                 LOG.debugf("[%s] Failed to send RTP packet: %s", sessionId, ar.cause().getMessage());
             }
@@ -215,7 +215,7 @@ public class RtpEndpointSession implements AutoCloseable {
             }
             outboundQueue.clear();
             if (datagramSocket != null) {
-                datagramSocket.close(ar -> {
+                datagramSocket.close().onComplete(ar -> {
                     LOG.infof("[%s] RTP socket closed on port %d", sessionId, localPort);
                 });
             }

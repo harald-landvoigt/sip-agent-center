@@ -1,8 +1,8 @@
 package com.landvoigtit.ai.mistral;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 import com.landvoigtit.audio.PcmCodec;
 import com.landvoigtit.config.VoiceGatewayConfig;
 import io.vertx.core.http.WebSocket;
@@ -121,7 +121,7 @@ public final class MistralRealtimeSttSession implements AutoCloseable {
     private void handleInboundMessage(final String text) {
         try {
             final JsonNode json = MAPPER.readTree(text);
-            final String type = json.path("type").asText("");
+            final String type = json.path("type").asString("");
 
             switch (type) {
                 case "session.created" -> sendSessionUpdate();
@@ -206,8 +206,8 @@ public final class MistralRealtimeSttSession implements AutoCloseable {
 
     private void appendDeltaText(final JsonNode json) {
         final String delta = json.hasNonNull("text")
-                ? json.path("text").asText("")
-                : json.path("delta").asText("");
+                ? json.path("text").asString("")
+                : json.path("delta").asString("");
         if (!delta.isEmpty()) {
             synchronized (partialTranscript) {
                 partialTranscript.append(delta);
@@ -216,7 +216,7 @@ public final class MistralRealtimeSttSession implements AutoCloseable {
     }
 
     private void onTranscriptionDone(final JsonNode json) {
-        final String doneText = json.path("text").asText("").trim();
+        final String doneText = json.path("text").asString("").trim();
         final String resolved = !doneText.isEmpty() ? doneText : getPartialTranscript();
         transcriptFuture.complete(resolved);
         close();

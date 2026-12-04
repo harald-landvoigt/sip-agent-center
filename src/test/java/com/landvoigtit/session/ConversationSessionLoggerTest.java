@@ -1,7 +1,7 @@
 package com.landvoigtit.session;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.landvoigtit.ai.knowledge.MarkdownSection;
 import com.landvoigtit.config.VoiceGatewayConfig;
 import org.junit.jupiter.api.Test;
@@ -59,12 +59,12 @@ class ConversationSessionLoggerTest {
         assertEquals(7, lines.size());
 
         final JsonNode ragEvent = MAPPER.readTree(lines.get(3));
-        assertEquals("rag_retrieval", ragEvent.path("event").asText());
+        assertEquals("rag_retrieval", ragEvent.path("event").asString());
         assertEquals(1, ragEvent.path("matchCount").asInt());
         assertEquals(3L, ragEvent.path("elapsedMs").asLong());
         assertFalse(ragEvent.path("superseded").asBoolean());
-        assertEquals("schusszeiten.md", ragEvent.path("sections").get(0).path("sourceFile").asText());
-        assertEquals("Rehwild", ragEvent.path("sections").get(0).path("headingPath").asText());
+        assertEquals("schusszeiten.md", ragEvent.path("sections").get(0).path("sourceFile").asString());
+        assertEquals("Rehwild", ragEvent.path("sections").get(0).path("headingPath").asString());
         assertFalse(ragEvent.path("sections").get(0).has("content"), "content should be omitted when includeRagContent=false");
     }
 
@@ -89,7 +89,7 @@ class ConversationSessionLoggerTest {
             logFile = list.findFirst().orElseThrow();
         }
         final JsonNode ragEvent = MAPPER.readTree(Files.readAllLines(logFile, StandardCharsets.UTF_8).get(0));
-        assertEquals("Mitte Juli bis Mitte August.", ragEvent.path("sections").get(0).path("content").asText());
+        assertEquals("Mitte Juli bis Mitte August.", ragEvent.path("sections").get(0).path("content").asString());
     }
 
     @Test
