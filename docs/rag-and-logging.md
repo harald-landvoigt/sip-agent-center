@@ -19,15 +19,16 @@ The Mistral voice pipeline supports **per-turn Markdown section retrieval** dire
 Keep domain `.md` files in an external directory outside the Git repository (e.g. `../rag-data` or `/etc/sip-agent/rag-data`). Clear headings improve retrieval accuracy because heading and filename terms receive a `3x` weight boost:
 
 ```markdown
-# Schusszeiten
+# Oeffnungszeiten
 
-## Rehwild
-- Klasse III Bock: 01.05. bis 30.09.
-- Schmalreh: 01.05. bis 31.12.
-- Geiss und Kitz: 16.08. bis 31.12.
+## Kundenservice
+- Montag bis Donnerstag: 08:00 bis 17:00 Uhr
+- Freitag: 08:00 bis 14:00 Uhr
+- Samstag und Sonntag: geschlossen
 
-## Rotwild
-- Tier, Kalb: 16.07. bis 31.12.
+## Abholung und Versand
+- Paketabholung: Montag bis Freitag von 09:00 bis 16:00 Uhr
+- Expressversand bei Bestellung bis 13:00 Uhr am selben Werktag
 ```
 
 ---
@@ -72,8 +73,8 @@ See [`docs/configuration.md`](configuration.md#configuration-reference) for all 
 On each spoken turn, the console logs show the exact retrieved sections, scores, character counts, and latency:
 
 ```text
-INFO  [MistralVoicePipeline] (vert.x-eventloop-thread-0) [call-123] Caller transcript (turn 1): Wann sind die Schusszeiten fuer Rehwild?
-INFO  [MistralVoicePipeline] (md-rag-0) [call-123] RAG turn 1 matched 1 section(s) in 1 ms (231 chars): [schusszeiten.md#Rehwild (score=7.50, 231c)]
+INFO  [MistralVoicePipeline] (vert.x-eventloop-thread-0) [call-123] Caller transcript (turn 1): Wann sind die Oeffnungszeiten vom Kundenservice?
+INFO  [MistralVoicePipeline] (md-rag-0) [call-123] RAG turn 1 matched 1 section(s) in 1 ms (118 chars): [oeffnungszeiten.md#Oeffnungszeiten > Kundenservice (score=7.50, 118c)]
 INFO  [MistralVoicePipeline] (vert.x-eventloop-thread-2) [call-123] Mistral reply (turn 1, 412 ms): ...
 ```
 
@@ -82,8 +83,8 @@ When `voice.session-log.enabled=true`, `ConversationSessionLogger` writes one `<
 ```json
 {"timestamp":"2026-11-30T11:05:01.123Z","callId":"call-123","event":"call_started","provider":"mistral","from":"sip:caller@lan","to":"sip:agent@lan","payloadType":8}
 {"timestamp":"2026-11-30T11:05:01.130Z","callId":"call-123","event":"greeting","text":"Guten Tag! Wie kann ich Ihnen helfen?"}
-{"timestamp":"2026-11-30T11:05:05.410Z","callId":"call-123","event":"caller_transcript","turnId":1,"text":"Wann sind die Schusszeiten fuer Rehwild?"}
-{"timestamp":"2026-11-30T11:05:05.412Z","callId":"call-123","event":"rag_retrieval","turnId":1,"query":"Wann sind die Schusszeiten fuer Rehwild?","elapsedMs":2,"superseded":false,"matchCount":1,"sections":[{"sourceFile":"schusszeiten.md","headingPath":"Rehwild","score":7.5,"chars":231}]}
+{"timestamp":"2026-11-30T11:05:05.410Z","callId":"call-123","event":"caller_transcript","turnId":1,"text":"Wann sind die Oeffnungszeiten vom Kundenservice?"}
+{"timestamp":"2026-11-30T11:05:05.412Z","callId":"call-123","event":"rag_retrieval","turnId":1,"query":"Wann sind die Oeffnungszeiten vom Kundenservice?","elapsedMs":2,"superseded":false,"matchCount":1,"sections":[{"sourceFile":"oeffnungszeiten.md","headingPath":"Oeffnungszeiten > Kundenservice","score":7.5,"chars":118}]}
 {"timestamp":"2026-11-30T11:05:05.824Z","callId":"call-123","event":"assistant_reply","turnId":1,"elapsedMs":412,"text":"..."}
 {"timestamp":"2026-11-30T11:05:12.000Z","callId":"call-123","event":"call_ended","durationMs":10877}
 ```
