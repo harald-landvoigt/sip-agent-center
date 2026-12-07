@@ -1,8 +1,8 @@
 # Grandstream HT-813 Configuration Guide
 
-The Grandstream HT-813 Analog Telephone Adapter (ATA) provides two telephony ports:
-1. **FXS Port (Green)**: Connects to an analog phone handset. Lifting the handset dials the AI agent directly.
-2. **FXO Port (Blue/Black)**: Connects to the physical PSTN landline wall jack. Incoming telephone rings are unconditionally forwarded to Quarkus.
+Connect the **FXO port (Blue/Black)** of the Grandstream HT-813 to your physical PSTN landline wall jack so incoming telephone calls are unconditionally forwarded to Quarkus.
+
+*(The FXS handset port is not required for production — see the optional note at the bottom if you want to test locally with a plugged-in analog handset.)*
 
 ---
 
@@ -44,35 +44,14 @@ Navigate to the **FXO Port** tab:
 
 ---
 
-## 3. FXS Port Configuration (Analog Handset -> AI Agent)
-
-Navigate to the **FXS Port** tab:
-- **Account Active**: `Yes`
-- **Primary SIP Server**: `<Quarkus-Host-IP>:5060` (e.g., `192.168.1.121:5060`)
-- **SIP Transport**: `UDP`
-- **SIP Registration**: `Yes` *(HT-813 registers with Quarkus)*
-- **SIP User ID**: `ht813-fxs`
-- **Authenticate ID**: `ht813-fxs`
-- **Authenticate Password**: *(leave blank or arbitrary string)*
-- **Off-Hook Auto-Dial**: `agent` *(or `100` — automatically dials Quarkus when the handset is lifted)*
-- **Voice Frames per TX**: `2` *(corresponds to `20ms` / 160 bytes)*
-- **Preferred Vocoder**:
-  - Choice 1: `G.711 A-law` (PCMA)
-  - Choice 2: `G.711 u-law` (PCMU)
-- **Disable Call-Waiting**: `Yes`
-- **Symmetric RTP**: `Yes`
-- **Jitter Buffer Type**: `Adaptive`
-
----
-
-## 4. Verification & Live Call Trace
+## 3. Verification & Live Call Trace
 
 1. Check gateway readiness and active call status:
    ```bash
    curl -s http://localhost:8080/api/calls/status | jq .
    curl -s http://localhost:8080/q/health/ready | jq .
    ```
-2. Pick up the handset on the FXS port or dial the PSTN landline on the FXO port:
+2. Dial the PSTN landline connected to the FXO port:
    - With `voice.ai.provider=mistral` (default runtime), you will hear the German greeting (`Guten Tag! Wie kann ich Ihnen helfen?`) and live conversational replies.
    - With `voice.ai.provider=echo`, you will hear the welcome chime and crisp 20ms loopback audio — ideal for offline hardware verification without API keys.
 
@@ -99,3 +78,21 @@ INFO  [CallSessionManager] Call session removed. Remaining active calls: 0
 INFO  [SipUdpServer] Call terminated (BYE processed)
 INFO  [RtpEndpointSession] RTP socket closed on port 10000
 ```
+
+---
+
+<details>
+<summary><strong>Optional: Local Testing via FXS Port (Analog Handset)</strong></summary>
+
+If you want to test the gateway offline without dialing an external phone line, plug an analog phone into the **FXS Port (Green)** and configure the **FXS Port** tab:
+
+- **Account Active**: `Yes`
+- **Primary SIP Server**: `<Quarkus-Host-IP>:5060`
+- **SIP Transport**: `UDP`
+- **SIP Registration**: `Yes`
+- **SIP User ID / Authenticate ID**: `ht813-fxs` *(leave password blank)*
+- **Off-Hook Auto-Dial**: `agent` *(dials Quarkus automatically when the handset is lifted)*
+- **Preferred Vocoder**: Choice 1 `G.711 A-law` (PCMA), Choice 2 `G.711 u-law` (PCMU)
+- **Voice Frames per TX**: `2` (`20ms`), **Symmetric RTP**: `Yes`, **Disable Call-Waiting**: `Yes`, **Jitter Buffer Type**: `Adaptive`
+
+</details>

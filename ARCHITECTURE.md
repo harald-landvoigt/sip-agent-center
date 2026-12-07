@@ -1,6 +1,6 @@
 # High-Level Architecture: Connecting Grandstream HT-813 to a Quarkus AI Voice Agent
 
-This document outlines the system architecture for bridging a **Grandstream HT-813 Analog Telephone Adapter (FXS/FXO)** directly with an **EU-centric Quarkus telephony and AI orchestration pipeline** (**Mistral AI** for production voice and **Echo** for offline loopback testing; see [ADR-0008](docs/adr/0008-eu-centric-ai-pipelines-remove-openai.md)). This design eliminates third-party telephony stacks (such as Asterisk or FreePBX) by terminating SIP signaling and RTP media natively inside Quarkus, enabling real-time, low-latency, bidirectional voice interaction with an LLM agent.
+This document outlines the system architecture for bridging a **Grandstream HT-813** (and similar SIP analog telephone adapters) directly with an **EU-centric Quarkus telephony and AI orchestration pipeline** (**Mistral AI** for production voice and **Echo** for offline loopback testing; see [ADR-0008](docs/adr/0008-eu-centric-ai-pipelines-remove-openai.md)). This design eliminates third-party telephony stacks (such as Asterisk or FreePBX) by terminating SIP signaling and RTP media natively inside Quarkus, enabling real-time, low-latency, bidirectional voice interaction with an LLM agent.
 
 For the rationale, decision drivers, and trade-offs behind key architectural choices, see the [Architecture Decision Records (ADRs)](docs/adr/README.md).
 
@@ -100,8 +100,8 @@ The implementation is organized into modular packages under `src/main/java/com/l
   - **Barge-in queue flush**: Instantly purges queued outbound audio packets when caller interruption occurs.
 
 ### 3.3 Audio DSP & Voice Activity Detection (`com.landvoigtit.audio`)
-- **[`G711Codec`](src/main/java/com/landvoigtit/audio/G711Codec.java)**: Fast ITU-T G.711 A-law (`PCMA`) and $\mu$-law (`PCMU`) lookup-table transcoders to/from 16-bit linear PCM (`8kHz`).
-- **[`PcmResampler`](src/main/java/com/landvoigtit/audio/PcmResampler.java)** & **[`PcmCodec`](src/main/java/com/landvoigtit/audio/PcmCodec.java)**: Resampler using linear interpolation for upsampling (`8kHz` $\rightarrow$ `16kHz`) and box-averaging decimation for integer downsampling ratios (`24kHz` $\rightarrow$ `8kHz`) to reduce aliasing, paired with chunk-boundary-safe encoders/decoders for both `pcm_s16le` (STT input) and `pcm_f32le` (Mistral TTS output).
+- **[`G711Codec`](src/main/java/com/landvoigtit/audio/G711Codec.java)**: Fast ITU-T G.711 A-law (`PCMA`) and u-law (`PCMU`) lookup-table transcoders to/from 16-bit linear PCM (`8kHz`).
+- **[`PcmResampler`](src/main/java/com/landvoigtit/audio/PcmResampler.java)** & **[`PcmCodec`](src/main/java/com/landvoigtit/audio/PcmCodec.java)**: Resampler using linear interpolation for upsampling (`8kHz` → `16kHz`) and box-averaging decimation for integer downsampling ratios (`24kHz` → `8kHz`) to reduce aliasing, paired with chunk-boundary-safe encoders/decoders for both `pcm_s16le` (STT input) and `pcm_f32le` (Mistral TTS output).
 - **[`VoiceActivityDetector`](src/main/java/com/landvoigtit/audio/VoiceActivityDetector.java)**: RMS energy detector with hysteresis and silence hangover timer tracking states (`SILENCE`, `SPEECH_STARTED`, `SPEECH_ACTIVE`, `SPEECH_ENDED`).
 
 ### 3.4 Call Session, RAG & AI Orchestration (`com.landvoigtit.session`, `com.landvoigtit.ai`)
@@ -127,6 +127,6 @@ The implementation is organized into modular packages under `src/main/java/com/l
 
 Detailed deployment, hardware, and runtime configuration guides live in [`docs/`](docs/):
 
-- **Grandstream HT-813 Setup & Live Call Trace**: See [`docs/ht813-setup.md`](docs/ht813-setup.md) for Basic Settings, FXO/FXS port configuration (including European/Austrian disconnect tone settings), and a verified HT-813 FXO call trace.
+- **Grandstream HT-813 Setup & Live Call Trace**: See [`docs/ht813-setup.md`](docs/ht813-setup.md) for Basic Settings, FXO port configuration (including European/Austrian disconnect tone settings), and a verified HT-813 FXO call trace.
 - **Gateway Configuration & Docker Deployment**: See [`docs/configuration.md`](docs/configuration.md) for the complete `voice.*` property reference, `.env`/container deployment, and packaging instructions.
 - **On-Demand Markdown RAG & Session Logging**: See [`docs/rag-and-logging.md`](docs/rag-and-logging.md) for external `.md` knowledge directory setup, tuning, and per-call JSONL audit logs.
