@@ -49,6 +49,19 @@ Default values live in [`src/main/resources/application.properties`](../src/main
 
 ---
 
+## Network Ports & Firewall
+
+`sip-agent-center` is intended for **trusted LAN deployments** alongside your ATA (see [`../SECURITY.md`](../SECURITY.md)). Restrict inbound traffic to your LAN / ATA IP:
+
+| Port / Protocol | Direction | Purpose | Exposure |
+|---|---|---|---|
+| `5060/UDP` | Inbound | SIP signaling (`REGISTER`, `OPTIONS`, `INVITE`, `ACK`, `BYE`, `CANCEL`) | Trusted LAN / ATA only (unauthenticated) |
+| `10000–10200/UDP` | Bidirectional | RTP G.711 audio media (`voice.rtp.port-min`..`port-max`) | Trusted LAN / ATA only (unencrypted) |
+| `8080/TCP` | Inbound | REST call-control API (`/api/calls`) & health probes (`/q/health/*`) | Trusted LAN / localhost only (unauthenticated) |
+| `443/TCP` | Outbound | Mistral AI REST & WebSocket APIs (`api.mistral.ai`) | Outbound internet (only in `mistral` mode) |
+
+---
+
 ## Providing the Mistral API Key & Overrides
 
 Mistral Realtime STT/TTS requires an API key from a **billed Mistral workspace** (unfunded/experiment workspaces return HTTP `402 Payment Required` on WebSocket upgrade). Never commit API keys to Git.
@@ -61,6 +74,19 @@ Quarkus accepts configuration through any of these mechanisms:
   *(Quarkus also accepts dotted property names like `voice.ai.mistral.api-key=...` inside `.env`, while `MISTRAL_API_KEY=...` also works with shell `source` and Docker `--env-file`.)*
 - **Environment variables (production/Docker)**: `export MISTRAL_API_KEY="your_mistral_api_key_here"` (any `voice.*` property maps to uppercase with underscores, e.g., `VOICE_AI_MISTRAL_GREETING_MESSAGE`).
 - **External properties file**: `java -Dquarkus.config.locations=/path/to/gateway.properties -jar target/quarkus-app/quarkus-run.jar`
+
+---
+
+## Language Customization
+
+By default, the gateway runs with German telephony settings (`language=de`, `voice_481`). To run in English or another supported EU language, override these properties in `.env` or environment variables:
+
+```dotenv
+voice.ai.mistral.language=en
+voice.ai.mistral.voice-id=<your-mistral-voice-id>
+voice.ai.mistral.greeting-message=Hello! How can I help you today?
+voice.ai.system-prompt=You are a friendly, concise telephone voice assistant. Reply in plain spoken sentences without Markdown, bullet lists, or emojis.
+```
 
 ---
 
@@ -83,6 +109,11 @@ Quarkus accepts configuration through any of these mechanisms:
    ```bash
    docker compose up -d
    ```
+
+> **Building the container image locally (for forks / custom builds):**
+> ```bash
+> ./mvnw package -Dquarkus.container-image.build=true
+> ```
 
 ---
 

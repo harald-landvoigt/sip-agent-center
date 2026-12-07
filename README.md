@@ -4,6 +4,8 @@
 [![Quarkus](https://img.shields.io/badge/Quarkus-3.40.1.1-blue.svg)](https://quarkus.io/)
 [![Protocol](https://img.shields.io/badge/Signaling-SIP%20(RFC%203261)-green.svg)](https://datatracker.ietf.org/doc/html/rfc3261)
 [![Media](https://img.shields.io/badge/Media-RTP%20(RFC%203550)%20%7C%20G.711-blueviolet.svg)](https://datatracker.ietf.org/doc/html/rfc3550)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![CI](https://github.com/harald-landvoigt/sip-agent-center/actions/workflows/publish-image.yml/badge.svg)](https://github.com/harald-landvoigt/sip-agent-center/actions/workflows/publish-image.yml)
 
 A native Quarkus voice gateway connecting a **Grandstream HT-813** (and similar SIP analog telephone adapters) directly to an EU-centric real-time AI voice agent (**Mistral AI Realtime STT/LLM/TTS** or offline **Echo** loopback).
 
@@ -22,6 +24,9 @@ A native Quarkus voice gateway connecting a **Grandstream HT-813** (and similar 
 ---
 
 ## Quickstart
+
+**Prerequisites:** Docker Compose or Java 21+, a SIP ATA (e.g., Grandstream HT-813) or SIP softphone on your LAN, and a billed Mistral workspace API key.  
+To try the gateway **for free without an API key**, set `VOICE_AI_PROVIDER=echo` for offline audio loopback testing.
 
 ### Option A: Docker Compose (Recommended for Deployment)
 
@@ -50,14 +55,24 @@ docker compose up -d
 
 ---
 
+## Security, Privacy & Limitations
+
+- **Trusted LAN only**: SIP (`UDP 5060`) and the REST API (`TCP 8080`) have no authentication and no SIP TLS/SRTP. Never expose them directly to the public internet (see [`SECURITY.md`](SECURITY.md)).
+- **Telephony scope**: Supports UDP SIP (`REGISTER`, `OPTIONS`, `INVITE`, `ACK`, `BYE`, `CANCEL`) and G.711 (`PCMA`/`PCMU`) only — no SIP `REFER`/call transfer or ICE/STUN.
+- **Privacy / GDPR**: Live caller audio is streamed to Mistral AI, and optional session logs store transcripts on disk. Inform callers in `voice.ai.mistral.greeting-message` and restrict access/retention on `./session-logs`.
+
+---
+
 ## Documentation
 
 | Document | Contents |
 |---|---|
-| [Configuration & Deployment](docs/configuration.md) | Full `voice.*` property reference, Docker Compose, JVM/native builds, REST & health endpoints |
-| [Markdown RAG & Session Logging](docs/rag-and-logging.md) | External `.md` knowledge setup, tuning, console & per-call JSONL audit logs |
-| [Grandstream HT-813 Setup](docs/ht813-setup.md) | FXO landline forwarding settings, European disconnect tone config, verified live call trace |
+| [Configuration & Deployment](docs/configuration.md) | Full `voice.*` property reference, firewall ports, language setup, Docker Compose, builds, REST endpoints |
+| [Markdown RAG & Session Logging](docs/rag-and-logging.md) | External `.md` knowledge setup, tuning, console & per-call JSONL audit logs, GDPR notes |
+| [Grandstream HT-813 Setup](docs/ht813-setup.md) | FXO landline forwarding settings, European disconnect tone config, troubleshooting, verified live call trace |
 | [Architecture](ARCHITECTURE.md) | System overview, SIP/RTP sequence diagram, and package/component breakdown |
+| [Security Policy](SECURITY.md) | Trusted-LAN threat model, hardening checklist, and private vulnerability reporting |
+| [Contributing](CONTRIBUTING.md) | Development workflow, testing expectations, and contribution guidelines |
 | [Development Guidelines](AGENTS.md) | Mandatory Java 21 ruleset, concurrency invariants, and ADR governance |
 | [Architecture Decision Records](docs/adr/README.md) | MADR decision log (`ADR-0001`..`ADR-0008`) |
 
@@ -76,3 +91,9 @@ docker compose up -d
 ├── ARCHITECTURE.md                  # System architecture & diagrams
 └── AGENTS.md                        # Coding standards & agent guidelines
 ```
+
+---
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE). Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).

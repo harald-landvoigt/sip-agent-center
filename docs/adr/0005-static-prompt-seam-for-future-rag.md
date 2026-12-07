@@ -51,8 +51,8 @@ The Mistral voice assistant needs domain-specific instructions and reference kno
 
 ## Links / References
 
-- `sip-agent-center/src/main/java/com/landvoigtit/ai/mistral/MistralPromptComposer.java`
-- `sip-agent-center/src/main/java/com/landvoigtit/ai/mistral/MistralVoicePipeline.java`
-- `sip-agent-center/src/test/java/com/landvoigtit/ai/mistral/MistralPromptComposerTest.java`
-- `sip-agent-center/src/main/resources/application.properties` (`voice.ai.system-prompt`, `voice.ai.mistral.additional-prompt`)
+- `src/main/java/com/landvoigtit/ai/mistral/MistralPromptComposer.java`
+- `src/main/java/com/landvoigtit/ai/mistral/MistralVoicePipeline.java`
+- `src/test/java/com/landvoigtit/ai/mistral/MistralPromptComposerTest.java`
+- `src/main/resources/application.properties` (`voice.ai.system-prompt`, `voice.ai.mistral.additional-prompt`)
 - [ADR-0004: Support Pluggable AI Voice Pipelines with a VAD-Gated Cascaded Mistral Default](0004-vad-gated-cascaded-mistral-pipeline.md)

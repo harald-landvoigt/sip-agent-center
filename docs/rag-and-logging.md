@@ -88,3 +88,11 @@ When `voice.session-log.enabled=true`, `ConversationSessionLogger` writes one `<
 {"timestamp":"2026-11-30T11:05:05.824Z","callId":"call-123","event":"assistant_reply","turnId":1,"elapsedMs":412,"text":"..."}
 {"timestamp":"2026-11-30T11:05:12.000Z","callId":"call-123","event":"call_ended","durationMs":10877}
 ```
+
+---
+
+## 5. Privacy & GDPR Considerations
+
+- **Transcript & audit storage**: When `voice.session-log.enabled=true`, caller transcripts and assistant replies are written to `./session-logs`. `voice.session-log.include-rag-content` defaults to `false` to avoid duplicating knowledge base text inside call logs.
+- **Access control & retention**: Restrict permissions on `./session-logs` (`chmod 700`, owned by container UID `185`), keep the directory out of version control (ignored in `.gitignore`), and rotate or purge old `.jsonl` files according to your retention policy.
+- **Caller notice**: Live caller audio is streamed to Mistral AI (and optionally logged when enabled). Disclose AI call handling and any recording/logging in `voice.ai.mistral.greeting-message`.
