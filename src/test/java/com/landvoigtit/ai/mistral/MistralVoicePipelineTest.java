@@ -405,9 +405,7 @@ class MistralVoicePipelineTest {
 
         final VoiceGatewayConfig.AiConfig ai = new VoiceGatewayConfig.AiConfig() {
             @Override public String provider() { return "mistral"; }
-            @Override public Optional<String> wsUrl() { return Optional.empty(); }
             @Override public Optional<String> apiKey() { return Optional.empty(); }
-            @Override public String model() { return "mistral-small-latest"; }
             @Override public Optional<String> systemPrompt() { return Optional.empty(); }
             @Override public VoiceGatewayConfig.MistralConfig mistral() { return mistral; }
             @Override public VoiceGatewayConfig.KnowledgeConfig knowledge() { return knowledge; }

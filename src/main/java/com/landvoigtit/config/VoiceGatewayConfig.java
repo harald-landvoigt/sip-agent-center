@@ -59,12 +59,7 @@ public interface VoiceGatewayConfig {
         @WithDefault("echo")
         String provider();
 
-        Optional<String> wsUrl();
-
         Optional<String> apiKey();
-
-        @WithDefault("gpt-4o-realtime-preview")
-        String model();
 
         Optional<String> systemPrompt();
 

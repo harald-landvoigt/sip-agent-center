@@ -1,6 +1,6 @@
 # ADR-0004: Support Pluggable AI Voice Pipelines with a VAD-Gated Cascaded Mistral Default
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by [ADR-0008](0008-eu-centric-ai-pipelines-remove-openai.md))
 - **Date:** 2026-11-26
 
 ## Context and Problem Statement
