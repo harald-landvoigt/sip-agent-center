@@ -1,6 +1,6 @@
 # High-Level Architecture: Connecting Grandstream HT-813 to a Quarkus AI Voice Agent
 
-This document outlines the system architecture for bridging a **Grandstream HT-813 Analog Telephone Adapter (FXS/FXO)** directly with a **Quarkus-based telephony and AI orchestration pipeline**. This design eliminates third-party telephony stacks (such as Asterisk or FreePBX) by terminating SIP signaling and RTP media natively inside Quarkus, enabling real-time, low-latency, bidirectional voice interaction with an LLM agent.
+This document outlines the system architecture for bridging a **Grandstream HT-813 Analog Telephone Adapter (FXS/FXO)** directly with an **EU-centric Quarkus telephony and AI orchestration pipeline** (**Mistral AI** for production voice and **Echo** for offline loopback testing; see [ADR-0008](docs/adr/0008-eu-centric-ai-pipelines-remove-openai.md)). This design eliminates third-party telephony stacks (such as Asterisk or FreePBX) by terminating SIP signaling and RTP media natively inside Quarkus, enabling real-time, low-latency, bidirectional voice interaction with an LLM agent.
 
 For the rationale, decision drivers, and trade-offs behind key architectural choices, see the [Architecture Decision Records (ADRs)](docs/adr/README.md).
 
@@ -29,7 +29,7 @@ flowchart TD
     end
 
     subgraph AICloud ["AI Voice Pipeline"]
-        SESS <-->|"WebSockets / SSE (Audio Streams + Control)"| AI["Mistral Realtime (STT WS -> Chat SSE -> TTS WS) / OpenAI Realtime / Echo"]
+        SESS <-->|"WebSockets / SSE (Audio Streams + Control)"| AI["Mistral Realtime (STT WS -> Chat SSE -> TTS WS) / Echo"]
     end
 ```
 
@@ -44,7 +44,7 @@ sequenceDiagram
     participant SIP as SipUdpServer (UDP 5060)
     participant SESS as CallSessionManager / CallSession
     participant RTP as RtpEndpointSession (Dynamic Port)
-    participant AI as AiVoiceSession (WebSocket)
+    participant AI as AiVoiceSession (Mistral / Echo)
 
     HT->>SIP: REGISTER sip:quarkus-ip:5060
     SIP-->>HT: 200 OK (Expires: 3600)
@@ -67,7 +67,7 @@ sequenceDiagram
             SESS->>AI: onBargeIn()
         end
         SESS->>AI: onCallerAudio(g711, pcm16, vadState)
-        AI-->>SESS: sendOutboundAudio(g711 audio chunks)
+        AI-->>SESS: sendOutboundPcm16Audio / sendOutboundG711Audio
         SESS->>RTP: enqueueOutboundAudio(160B frames)
         RTP-->>HT: Paced RTP Packet every 20,000,000 ns (PT 8/0)
     end
@@ -76,7 +76,7 @@ sequenceDiagram
     HT->>SIP: BYE
     SIP->>SESS: terminateCallSession(callId)
     SESS->>RTP: close() & release UDP port
-    SESS->>AI: close() WebSocket
+    SESS->>AI: close() AI session
     SIP-->>HT: 200 OK
 ```
 
@@ -106,12 +106,12 @@ The implementation is organized into modular packages under `src/main/java/com/l
 
 ### 3.4 Call Session, RAG & AI Orchestration (`com.landvoigtit.session`, `com.landvoigtit.ai`)
 - **[`CallSessionManager`](src/main/java/com/landvoigtit/session/CallSessionManager.java)**, **[`CallSession`](src/main/java/com/landvoigtit/session/CallSession.java)** & **[`ConversationSessionLogger`](src/main/java/com/landvoigtit/session/ConversationSessionLogger.java)**: Maintains call state, bridges SIP signaling with RTP sessions, coordinates VAD, drives the AI pipeline, and optionally writes per-call JSONL conversation and RAG audit logs on a dedicated background writer thread (`session-log-writer`).
+- **[`AiVoiceSession`](src/main/java/com/landvoigtit/ai/AiVoiceSession.java)** & **[`AiVoicePipelineFactory`](src/main/java/com/landvoigtit/ai/AiVoicePipelineFactory.java)**: Pluggable provider seam focused on EU-centric backends ([ADR-0004](docs/adr/0004-vad-gated-cascaded-mistral-pipeline.md), [ADR-0008](docs/adr/0008-eu-centric-ai-pipelines-remove-openai.md)), selecting between `mistral` (default runtime) and `echo` (local loopback / `%test`).
 - **[`FileSystemMarkdownRetriever`](src/main/java/com/landvoigtit/ai/knowledge/FileSystemMarkdownRetriever.java)** & **[`MarkdownSectionScorer`](src/main/java/com/landvoigtit/ai/knowledge/MarkdownSectionScorer.java)** (`com.landvoigtit.ai.knowledge`): Implements the async [`KnowledgeRetriever`](src/main/java/com/landvoigtit/ai/knowledge/KnowledgeRetriever.java) seam ([ADR-0007](docs/adr/0007-on-demand-markdown-section-retrieval.md)). Runs per-turn streaming filesystem scans on named virtual threads (`md-rag-*`), never preloading `.md` files into memory and immediately reflecting external disk edits.
 - **[`MistralVoicePipeline`](src/main/java/com/landvoigtit/ai/mistral/MistralVoicePipeline.java)** (`com.landvoigtit.ai.mistral`): Non-blocking cascaded realtime pipeline (with Vert.x `WebSocketClientOptions` sized to `4 MB` max frame / `8 MB` max message to accommodate large streaming TTS audio deltas) combining:
   - **[`MistralRealtimeSttSession`](src/main/java/com/landvoigtit/ai/mistral/MistralRealtimeSttSession.java)**: Pre-warmed, VAD-gated WebSocket client for `/v1/audio/transcriptions/realtime` (`voxtral-mini-transcribe-realtime-3`, `16kHz pcm_s16le`, default German `de`), sending audio only during active caller speech (`$0` billed during silence).
   - **[`MistralChatStreamClient`](src/main/java/com/landvoigtit/ai/mistral/MistralChatStreamClient.java)** & **[`MistralPromptComposer`](src/main/java/com/landvoigtit/ai/mistral/MistralPromptComposer.java)**: Streams SSE token deltas from `POST /v1/chat/completions` (`mistral-small-latest`) using a spoken-telephony system prompt, optional static context, transient per-turn retrieved Markdown sections (`composeTurnSystemPrompt`), and bounded per-call turn history.
   - **[`MistralRealtimeTtsSession`](src/main/java/com/landvoigtit/ai/mistral/MistralRealtimeTtsSession.java)**: Persistent WebSocket client for `/v1/audio/speech/realtime?model=voxtral-mini-tts-3-0` (configures `session.update` with `voice_id` default `voice_481` *Heidi* and `response_format: "pcm"`, streams tokens via `input_text.append` using `"text"`). Speaks an initial German TTS greeting upon call pickup, decodes inbound `24kHz` mono `pcm_f32le` deltas to `8kHz` telephony PCM via `LittleEndianFloat32PcmStreamDecoder`, logs close codes/reasons, automatically reconnects and replays an unstarted turn once if the socket closes unexpectedly, and rotates/resets cleanly on caller barge-in.
-- **[`OpenAiRealtimeVoicePipeline`](src/main/java/com/landvoigtit/ai/OpenAiRealtimeVoicePipeline.java)**: WebSocket client connecting directly to the OpenAI Realtime API (`wss://api.openai.com/v1/realtime`). Configures native `g711_alaw` or `g711_ulaw` streams for zero-transcoding overhead, forwarding caller speech and receiving synthesized audio chunks.
 - **[`EchoAiVoicePipeline`](src/main/java/com/landvoigtit/ai/EchoAiVoicePipeline.java)**: Built-in loopback pipeline for offline and local LAN verification. Plays a welcome chime upon connection and echoes the caller's spoken audio bursts back over RTP.
 
 ### 3.5 Management & Diagnostics (`com.landvoigtit.api`)
@@ -205,7 +205,7 @@ voice.audio.vad-rms-threshold=350.0
 voice.audio.vad-silence-ms=600
 
 # AI Voice Pipeline
-# Provider: 'mistral' (default runtime), 'openai-realtime', or 'echo' (local loopback)
+# Provider: 'mistral' (default runtime) or 'echo' (local loopback)
 voice.ai.provider=mistral
 %test.voice.ai.provider=echo
 voice.ai.system-prompt=Du bist ein freundlicher, kompetenter KI-Telefonassistent. Antworte kurz, klar und natuerlich auf Deutsch ohne Markdown, Listen oder Emojis.

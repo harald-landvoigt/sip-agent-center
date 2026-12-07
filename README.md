@@ -5,7 +5,7 @@
 [![Protocol](https://img.shields.io/badge/Signaling-SIP%20(RFC%203261)-green.svg)](https://datatracker.ietf.org/doc/html/rfc3261)
 [![Media](https://img.shields.io/badge/Media-RTP%20(RFC%203550)%20%7C%20G.711-blueviolet.svg)](https://datatracker.ietf.org/doc/html/rfc3550)
 
-A high-performance, native Quarkus voice gateway that connects a **Grandstream HT-813 Analog Telephone Adapter (FXS/FXO)** directly to real-time AI voice agents (**Mistral AI Realtime STT/LLM/TTS**, OpenAI Realtime WebSocket API, or local loopback/echo). 
+A high-performance, native Quarkus voice gateway that connects a **Grandstream HT-813 Analog Telephone Adapter (FXS/FXO)** directly to real-time EU-centric AI voice agents (**Mistral AI Realtime STT/LLM/TTS** or local loopback/echo).
 
 **No external PBX (like Asterisk or FreePBX) is required.** SIP signaling and bidirectional RTP media streams terminate natively inside Quarkus using reactive Vert.x UDP sockets.
 
@@ -49,7 +49,8 @@ For the in-depth architectural specification, sequence diagrams, and detailed te
   - Detects caller speech while the AI agent is speaking or playback is queued.
   - Immediately purges outbound RTP queue (`flushOutboundAudio()`) and triggers cancellation in the AI pipeline.
 
-### 4. Pluggable AI Voice Pipeline (`com.landvoigtit.ai`)
+### 4. Pluggable EU-Centric AI Voice Pipeline (`com.landvoigtit.ai`)
+The gateway decouples telephony sessions behind `AiVoiceSession` / `AiVoicePipelineFactory` with an EU-centric provider focus (**Mistral AI** for production, **Echo** for offline hardware testing; see [ADR-0004](docs/adr/0004-vad-gated-cascaded-mistral-pipeline.md) and [ADR-0008](docs/adr/0008-eu-centric-ai-pipelines-remove-openai.md)):
 - **Echo / Loopback Pipeline (`EchoAiVoicePipeline`)**:
   - Offline, zero-credential test mode for validating ATA audio quality, mic/speaker levels, and VAD.
   - Generates an audible C5/E5 two-tone chime upon call answer.
@@ -59,11 +60,6 @@ For the in-depth architectural specification, sequence diagrams, and detailed te
   - **On-Demand Markdown RAG (`com.landvoigtit.ai.knowledge`)**: Per-turn, zero-preload Markdown section retrieval from an external filesystem directory (`FileSystemMarkdownRetriever` on named `md-rag-*` virtual threads). Streams `.md` files line-by-line per caller utterance, splits by Markdown headings (`#`..`######`), scores with German-friendly normalization (`MarkdownSectionScorer`), and injects only the top-K matching sections transiently into the turn's system prompt (`MistralPromptComposer.composeTurnSystemPrompt`).
   - **Streaming Chat LLM (`MistralChatStreamClient`)**: Non-blocking SSE streaming against `POST /v1/chat/completions` (`mistral-small-latest`) with bounded per-call conversation history, static additional prompt context, and per-turn RAG context injection.
   - **Realtime TTS (`MistralRealtimeTtsSession`)**: Persistent WebSocket to `wss://api.mistral.ai/v1/audio/speech/realtime?model=voxtral-mini-tts-3-0` (configures `voice_id` default `voice_481` *Heidi* and `response_format: "pcm"`, with `4 MB`/`8 MB` Vert.x WebSocket frame/message limits for multi-second streaming deltas). Speaks a configurable initial German TTS greeting upon call pickup, pipes LLM token deltas live (`input_text.append` `"text"`), decodes `24kHz` mono `pcm_f32le` to `8kHz` telephony PCM, logs close codes/reasons, automatically reconnects and replays an unstarted turn once on unexpected socket closure, and resets cleanly on caller barge-in.
-- **OpenAI Realtime WebSocket Pipeline (`OpenAiRealtimeVoicePipeline`)**:
-  - Full-duplex WebSocket client (`wss://api.openai.com/v1/realtime`) using native `g711_alaw` and `g711_ulaw` formats (zero transcoding loss).
-  - Streams caller audio in real-time (`input_audio_buffer.append`).
-  - Receives streaming AI voice responses (`response.audio.delta`) and streams directly to RTP.
-  - Sends `response.cancel` and `input_audio_buffer.clear` on barge-in.
 
 ### 5. Diagnostics, Telemetry, Session Logging & Management (`com.landvoigtit.api`, `com.landvoigtit.session`)
 - **REST Endpoints (`/api/calls`)**:
@@ -84,8 +80,10 @@ For the in-depth architectural specification, sequence diagrams, and detailed te
 ├── ARCHITECTURE.md                  # Comprehensive architectural specification & HT-813 setup guide
 ├── README.md                        # Project overview & feature matrix
 ├── AGENTS.md                        # Development guidelines, Java ruleset & ADR governance
+├── docker-compose.yml               # Production container deployment (host networking, RAG & log mounts)
+├── .env.example                     # Example environment variables for Docker Compose / local runtime
 ├── docs/
-│   └── adr/                         # Architecture Decision Records (0001..0007, MADR format)
+│   └── adr/                         # Architecture Decision Records (0001..0008, MADR format)
 ├── pom.xml                          # Maven configuration (Quarkus 3.40.1.1, Java 21)
 ├── src/main/java/com/landvoigtit/
 │   ├── config/
@@ -112,7 +110,6 @@ For the in-depth architectural specification, sequence diagrams, and detailed te
 │   │   ├── AiVoiceSession.java              # Streaming AI pipeline interface
 │   │   ├── AiVoicePipelineFactory.java      # Pipeline provider selector
 │   │   ├── EchoAiVoicePipeline.java         # Loopback test responder with chime
-│   │   ├── OpenAiRealtimeVoicePipeline.java # OpenAI Realtime WebSocket client
 │   │   ├── knowledge/
 │   │   │   ├── KnowledgeRetriever.java      # Async per-turn knowledge retrieval interface
 │   │   │   ├── MarkdownSection.java         # Immutable scored Markdown section record
@@ -184,9 +181,8 @@ Edit `src/main/resources/application.properties`:
 | `voice.audio.preferred-codec`| `PCMA` | Preferred G.711 codec (`PCMA` or `PCMU`) |
 | `voice.audio.vad-rms-threshold`| `350.0` | RMS amplitude threshold to detect human speech |
 | `voice.audio.vad-silence-ms` | `600` | Silence duration in ms before declaring speech ended |
-| `voice.ai.provider` | `mistral` (`echo` in `%test`) | AI backend: `mistral`, `openai-realtime`, or `echo` |
-| `voice.ai.api-key` | `""` | API key (OpenAI Realtime, or fallback for Mistral) |
-| `voice.ai.model` | `gpt-4o-realtime-preview` | OpenAI Realtime model ID |
+| `voice.ai.provider` | `mistral` (`echo` in `%test`) | AI backend: `mistral` or `echo` |
+| `voice.ai.api-key` | `""` | Optional fallback API key for AI providers (used by Mistral if `voice.ai.mistral.api-key` is unset) |
 | `voice.ai.system-prompt` | *(built-in German/EN prompt)* | Persona instructions for the AI assistant |
 | `voice.ai.mistral.api-key` | *(fallback `voice.ai.api-key`)* | Mistral API key (`Authorization: Bearer`) |
 | `voice.ai.mistral.api-base-url` | `https://api.mistral.ai` | Mistral REST base URL for Chat Completions |
