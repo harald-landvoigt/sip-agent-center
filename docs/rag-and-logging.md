@@ -35,26 +35,26 @@ Keep domain `.md` files in an external directory outside the Git repository (e.g
 
 ## 2. Enable RAG, Welcome Message & Session Logging
 
-Add the following to your local `.env` (git-ignored), environment variables, or external Quarkus config (`-Dquarkus.config.locations=...` or `-Dvoice.ai.mistral.greeting-message=...`):
+Add the following environment variables to your local `.env` (git-ignored — works identically in Docker Compose and `./mvnw quarkus:dev`), or pass JVM flags (`-Dquarkus.config.locations=...` or `-Dvoice.ai.greeting-message=...`):
 
 ```dotenv
 # On-demand Markdown RAG (external filesystem)
-voice.ai.knowledge.enabled=true
-voice.ai.knowledge.directory=/absolute/path/to/rag-data
+VOICE_AI_KNOWLEDGE_ENABLED=true
+VOICE_AI_KNOWLEDGE_DIRECTORY=/absolute/path/to/rag-data
 
 # Optional: custom welcome greeting spoken on call pickup (requires app restart on change)
-voice.ai.mistral.greeting-message=Grüss Gott! Wie kann ich Ihnen helfen?
+VOICE_AI_GREETING_MESSAGE="Grüss Gott! Wie kann ich Ihnen helfen?"
 
 # Optional: per-call JSONL conversation & RAG audit logs
-voice.session-log.enabled=true
-voice.session-log.directory=/absolute/path/to/session-logs
+VOICE_SESSION_LOG_ENABLED=true
+VOICE_SESSION_LOG_DIRECTORY=/absolute/path/to/session-logs
 # Set true to also store the full injected Markdown text in each rag_retrieval event
-voice.session-log.include-rag-content=false
+VOICE_SESSION_LOG_INCLUDE_RAG_CONTENT=false
 ```
 
-> **Note:** While edits to `.md` files in `voice.ai.knowledge.directory` take effect immediately on the next spoken turn, `voice.ai.mistral.greeting-message` is read by Quarkus at startup and requires restarting the app after changes.
+> **Note:** While edits to `.md` files in `voice.ai.knowledge.directory` take effect immediately on the next spoken turn, `voice.ai.greeting-message` (`VOICE_AI_GREETING_MESSAGE`) is read by Quarkus at startup and requires restarting the app after changes.
 >
-> **Tip (Docker / containers):** Mount your external Markdown folder read-only (`-v /host/rag-data:/data/rag:ro`) and your session log folder read-write (`-v /host/session-logs:/data/session-logs`), then pass `-e VOICE_AI_KNOWLEDGE_ENABLED=true -e VOICE_AI_KNOWLEDGE_DIRECTORY=/data/rag -e VOICE_AI_MISTRAL_GREETING_MESSAGE="Grüss Gott! Wie kann ich Ihnen helfen?" -e VOICE_SESSION_LOG_ENABLED=true -e VOICE_SESSION_LOG_DIRECTORY=/data/session-logs`. See [`docs/configuration.md`](configuration.md#docker-compose-deployment) for the `docker-compose.yml` setup.
+> **Tip (Docker / containers):** Mount your external Markdown folder read-only (`-v /host/rag-data:/data/rag:ro`) and your session log folder read-write (`-v /host/session-logs:/data/session-logs`), then pass `-e VOICE_AI_KNOWLEDGE_ENABLED=true -e VOICE_AI_KNOWLEDGE_DIRECTORY=/data/rag -e VOICE_AI_GREETING_MESSAGE="Grüss Gott! Wie kann ich Ihnen helfen?" -e VOICE_SESSION_LOG_ENABLED=true -e VOICE_SESSION_LOG_DIRECTORY=/data/session-logs`. See [`docs/configuration.md`](configuration.md#docker-compose-deployment) for the `docker-compose.yml` setup.
 
 ---
 
@@ -95,4 +95,4 @@ When `voice.session-log.enabled=true`, `ConversationSessionLogger` writes one `<
 
 - **Transcript & audit storage**: When `voice.session-log.enabled=true`, caller transcripts and assistant replies are written to `./session-logs`. `voice.session-log.include-rag-content` defaults to `false` to avoid duplicating knowledge base text inside call logs.
 - **Access control & retention**: Restrict permissions on `./session-logs` (`chmod 700`, owned by container UID `185`), keep the directory out of version control (ignored in `.gitignore`), and rotate or purge old `.jsonl` files according to your retention policy.
-- **Caller notice**: Live caller audio is streamed to Mistral AI (and optionally logged when enabled). Disclose AI call handling and any recording/logging in `voice.ai.mistral.greeting-message`.
+- **Caller notice**: Live caller audio is streamed to Mistral AI (and optionally logged when enabled). Disclose AI call handling and any recording/logging in `voice.ai.greeting-message` (`VOICE_AI_GREETING_MESSAGE`).

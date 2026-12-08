@@ -117,7 +117,7 @@ public final class MistralVoicePipeline implements AiVoiceSession {
                 callSession.getTo(),
                 callSession.getPayloadType()
         );
-        playInitialGreeting(mistralCfg.greetingMessage());
+        playInitialGreeting(config.ai().greetingMessage());
     }
 
     @Override
@@ -227,7 +227,7 @@ public final class MistralVoicePipeline implements AiVoiceSession {
         prewarmStandbyStt();
 
         final int spokenMs = speechFrameCount * config.rtp().ptimeMs();
-        if (finishedStt == null || spokenMs < config.ai().mistral().minSpeechMs()) {
+        if (finishedStt == null || spokenMs < config.ai().minSpeechMs()) {
             closeQuietly(finishedStt);
             return;
         }
@@ -390,7 +390,7 @@ public final class MistralVoicePipeline implements AiVoiceSession {
     }
 
     private void appendHistory(final ChatMessage message) {
-        final int maxMessages = Math.max(2, config.ai().mistral().maxHistoryTurns() * 2);
+        final int maxMessages = Math.max(2, config.ai().maxHistoryTurns() * 2);
         synchronized (conversationHistory) {
             conversationHistory.addLast(message);
             while (conversationHistory.size() > maxMessages) {
@@ -425,6 +425,7 @@ public final class MistralVoicePipeline implements AiVoiceSession {
                 callSession.getCallId(),
                 webSocketClient,
                 config.ai().mistral(),
+                config.ai().language(),
                 apiKey
         );
     }

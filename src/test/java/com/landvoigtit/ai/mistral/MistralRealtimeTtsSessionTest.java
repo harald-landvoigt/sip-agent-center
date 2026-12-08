@@ -338,11 +338,6 @@ class MistralRealtimeTtsSessionTest {
             @Override public String ttsModel() { return "voxtral-mini-tts-3-0"; }
             @Override public String voiceId() { return "voice_481"; }
             @Override public int ttsSampleRate() { return 24000; }
-            @Override public String greetingMessage() { return "Guten Tag!"; }
-            @Override public String language() { return "de"; }
-            @Override public Optional<String> additionalPrompt() { return Optional.empty(); }
-            @Override public int maxHistoryTurns() { return 10; }
-            @Override public int minSpeechMs() { return 240; }
         };
     }
 }

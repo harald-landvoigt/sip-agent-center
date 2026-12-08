@@ -61,7 +61,7 @@ docker compose up -d
 > **Trusted LAN only:** SIP (`UDP 5060`) and the REST API (`TCP 8080`) have **no authentication** and **no SIP TLS/SRTP**. Never expose them directly to the public internet — firewall both ports to your trusted LAN / ATA IP only (see [`SECURITY.md`](SECURITY.md)).
 
 - **Telephony scope**: Supports UDP SIP (`REGISTER`, `OPTIONS`, `INVITE`, `ACK`, `BYE`, `CANCEL`) and G.711 (`PCMA`/`PCMU`) only — no SIP `REFER`/call transfer or ICE/STUN.
-- **Privacy / GDPR**: Live caller audio is streamed to Mistral AI, and optional session logs store transcripts on disk. Inform callers in `voice.ai.mistral.greeting-message` and restrict access/retention on `./session-logs`.
+- **Privacy / GDPR**: Live caller audio is streamed to Mistral AI, and optional session logs store transcripts on disk. Inform callers in `voice.ai.greeting-message` (`VOICE_AI_GREETING_MESSAGE`) and restrict access/retention on `./session-logs`.
 
 ---
 
