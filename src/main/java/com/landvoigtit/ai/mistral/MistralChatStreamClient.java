@@ -1,9 +1,9 @@
 package com.landvoigtit.ai.mistral;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import com.landvoigtit.config.VoiceGatewayConfig;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
@@ -192,7 +192,7 @@ public final class MistralChatStreamClient {
             if (!choices.isArray() || choices.isEmpty()) {
                 return;
             }
-            final String content = choices.get(0).path("delta").path("content").asText("");
+            final String content = choices.get(0).path("delta").path("content").asString("");
             if (!content.isEmpty()) {
                 fullReply.append(content);
                 onTokenDelta.accept(content);

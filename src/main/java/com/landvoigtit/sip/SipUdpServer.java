@@ -50,7 +50,7 @@ public class SipUdpServer {
         final int port = config.sip().port();
 
         socket = vertx.createDatagramSocket();
-        socket.listen(port, host, ar -> {
+        socket.listen(port, host).onComplete(ar -> {
             if (ar.succeeded()) {
                 running.set(true);
                 LOG.infof("SIP UDP Server listening on %s:%d (advertised IP: %s)", host, port, advertisedIp);
@@ -195,7 +195,7 @@ public class SipUdpServer {
     private void sendResponse(final SipMessage response, final String destHost, final int destPort) {
         if (socket == null) return;
         final String text = response.toSipString();
-        socket.send(Buffer.buffer(text), destPort, destHost, ar -> {
+        socket.send(Buffer.buffer(text), destPort, destHost).onComplete(ar -> {
             if (ar.failed()) {
                 LOG.warnf("Failed to send SIP response to %s:%d: %s", destHost, destPort, ar.cause().getMessage());
             }
@@ -230,7 +230,7 @@ public class SipUdpServer {
     @PreDestroy
     void shutdown() {
         if (running.compareAndSet(true, false) && socket != null) {
-            socket.close(ar -> LOG.info("SIP UDP Server stopped"));
+            socket.close().onComplete(ar -> LOG.info("SIP UDP Server stopped"));
         }
     }
 

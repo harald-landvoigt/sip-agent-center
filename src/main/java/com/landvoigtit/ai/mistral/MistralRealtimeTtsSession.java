@@ -1,8 +1,8 @@
 package com.landvoigtit.ai.mistral;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 import com.landvoigtit.audio.PcmCodec.LittleEndianFloat32PcmStreamDecoder;
 import com.landvoigtit.config.VoiceGatewayConfig;
 import io.vertx.core.http.WebSocket;
@@ -314,7 +314,7 @@ public final class MistralRealtimeTtsSession implements AutoCloseable {
         }
         try {
             final JsonNode json = MAPPER.readTree(text);
-            final String type = json.path("type").asText("");
+            final String type = json.path("type").asString("");
 
             switch (type) {
                 case "session.created" -> sendSessionUpdate(socketGeneration);
@@ -387,15 +387,15 @@ public final class MistralRealtimeTtsSession implements AutoCloseable {
     private static String extractAudioBase64(final JsonNode json) {
         final JsonNode dataNode = json.path("data");
         if (dataNode.hasNonNull("audio_data")) {
-            return dataNode.path("audio_data").asText("");
+            return dataNode.path("audio_data").asString("");
         }
         if (json.hasNonNull("audio_data")) {
-            return json.path("audio_data").asText("");
+            return json.path("audio_data").asString("");
         }
         if (json.hasNonNull("delta")) {
-            return json.path("delta").asText("");
+            return json.path("delta").asString("");
         }
-        return json.path("audio").asText("");
+        return json.path("audio").asString("");
     }
 
     private long sendOrQueueLocked(final String serialized) {
