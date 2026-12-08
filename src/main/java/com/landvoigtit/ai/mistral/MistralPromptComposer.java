@@ -34,7 +34,7 @@ public final class MistralPromptComposer {
                 .filter(s -> !s.isBlank())
                 .orElse(DEFAULT_SYSTEM_PROMPT);
 
-        final String additionalPrompt = aiConfig.mistral().additionalPrompt()
+        final String additionalPrompt = aiConfig.additionalPrompt()
                 .filter(s -> !s.isBlank())
                 .orElse(DEFAULT_STATIC_PROMPT_TEXT);
 

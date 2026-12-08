@@ -31,6 +31,7 @@ public final class MistralRealtimeSttSession implements AutoCloseable {
     private final String callId;
     private final WebSocketClient webSocketClient;
     private final VoiceGatewayConfig.MistralConfig config;
+    private final String language;
     private final String apiKey;
 
     private final Queue<String> pendingAudioFrames = new ConcurrentLinkedQueue<>();
@@ -47,10 +48,12 @@ public final class MistralRealtimeSttSession implements AutoCloseable {
             final String callId,
             final WebSocketClient webSocketClient,
             final VoiceGatewayConfig.MistralConfig config,
+            final String language,
             final String apiKey) {
         this.callId = callId;
         this.webSocketClient = webSocketClient;
         this.config = config;
+        this.language = language;
         this.apiKey = apiKey;
     }
 
@@ -148,8 +151,8 @@ public final class MistralRealtimeSttSession implements AutoCloseable {
             final ObjectNode format = session.putObject("audio_format");
             format.put("encoding", "pcm_s16le");
             format.put("sample_rate", STT_SAMPLE_RATE);
-            if (config.language() != null && !config.language().isBlank()) {
-                session.put("language", config.language().trim());
+            if (language != null && !language.isBlank()) {
+                session.put("language", language.trim());
             }
             socket.writeTextMessage(MAPPER.writeValueAsString(root));
         } catch (final Exception e) {

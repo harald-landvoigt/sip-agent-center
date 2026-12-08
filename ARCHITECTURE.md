@@ -1,6 +1,6 @@
 # High-Level Architecture: Connecting Grandstream HT-813 to a Quarkus AI Voice Agent
 
-This document outlines the system architecture for bridging a **Grandstream HT-813 Analog Telephone Adapter (FXS/FXO)** directly with a **Quarkus-based telephony and AI orchestration pipeline**. This design eliminates third-party telephony stacks (such as Asterisk or FreePBX) by terminating SIP signaling and RTP media natively inside Quarkus, enabling real-time, low-latency, bidirectional voice interaction with an LLM agent.
+This document outlines the system architecture for bridging a **Grandstream HT-813** (and similar SIP analog telephone adapters) directly with an **EU-centric Quarkus telephony and AI orchestration pipeline** (**Mistral AI** for production voice and **Echo** for offline loopback testing; see [ADR-0008](docs/adr/0008-eu-centric-ai-pipelines-remove-openai.md)). This design eliminates third-party telephony stacks (such as Asterisk or FreePBX) by terminating SIP signaling and RTP media natively inside Quarkus, enabling real-time, low-latency, bidirectional voice interaction with an LLM agent.
 
 For the rationale, decision drivers, and trade-offs behind key architectural choices, see the [Architecture Decision Records (ADRs)](docs/adr/README.md).
 
@@ -29,7 +29,7 @@ flowchart TD
     end
 
     subgraph AICloud ["AI Voice Pipeline"]
-        SESS <-->|"WebSockets / SSE (Audio Streams + Control)"| AI["Mistral Realtime (STT WS -> Chat SSE -> TTS WS) / OpenAI Realtime / Echo"]
+        SESS <-->|"WebSockets / SSE (Audio Streams + Control)"| AI["Mistral Realtime (STT WS -> Chat SSE -> TTS WS) / Echo"]
     end
 ```
 
@@ -44,7 +44,7 @@ sequenceDiagram
     participant SIP as SipUdpServer (UDP 5060)
     participant SESS as CallSessionManager / CallSession
     participant RTP as RtpEndpointSession (Dynamic Port)
-    participant AI as AiVoiceSession (WebSocket)
+    participant AI as AiVoiceSession (Mistral / Echo)
 
     HT->>SIP: REGISTER sip:quarkus-ip:5060
     SIP-->>HT: 200 OK (Expires: 3600)
@@ -67,7 +67,7 @@ sequenceDiagram
             SESS->>AI: onBargeIn()
         end
         SESS->>AI: onCallerAudio(g711, pcm16, vadState)
-        AI-->>SESS: sendOutboundAudio(g711 audio chunks)
+        AI-->>SESS: sendOutboundPcm16Audio / sendOutboundG711Audio
         SESS->>RTP: enqueueOutboundAudio(160B frames)
         RTP-->>HT: Paced RTP Packet every 20,000,000 ns (PT 8/0)
     end
@@ -76,7 +76,7 @@ sequenceDiagram
     HT->>SIP: BYE
     SIP->>SESS: terminateCallSession(callId)
     SESS->>RTP: close() & release UDP port
-    SESS->>AI: close() WebSocket
+    SESS->>AI: close() AI session
     SIP-->>HT: 200 OK
 ```
 
@@ -100,18 +100,18 @@ The implementation is organized into modular packages under `src/main/java/com/l
   - **Barge-in queue flush**: Instantly purges queued outbound audio packets when caller interruption occurs.
 
 ### 3.3 Audio DSP & Voice Activity Detection (`com.landvoigtit.audio`)
-- **[`G711Codec`](src/main/java/com/landvoigtit/audio/G711Codec.java)**: Fast ITU-T G.711 A-law (`PCMA`) and $\mu$-law (`PCMU`) lookup-table transcoders to/from 16-bit linear PCM (`8kHz`).
-- **[`PcmResampler`](src/main/java/com/landvoigtit/audio/PcmResampler.java)** & **[`PcmCodec`](src/main/java/com/landvoigtit/audio/PcmCodec.java)**: Resampler using linear interpolation for upsampling (`8kHz` $\rightarrow$ `16kHz`) and box-averaging decimation for integer downsampling ratios (`24kHz` $\rightarrow$ `8kHz`) to reduce aliasing, paired with chunk-boundary-safe encoders/decoders for both `pcm_s16le` (STT input) and `pcm_f32le` (Mistral TTS output).
+- **[`G711Codec`](src/main/java/com/landvoigtit/audio/G711Codec.java)**: Fast ITU-T G.711 A-law (`PCMA`) and u-law (`PCMU`) lookup-table transcoders to/from 16-bit linear PCM (`8kHz`).
+- **[`PcmResampler`](src/main/java/com/landvoigtit/audio/PcmResampler.java)** & **[`PcmCodec`](src/main/java/com/landvoigtit/audio/PcmCodec.java)**: Resampler using linear interpolation for upsampling (`8kHz` → `16kHz`) and box-averaging decimation for integer downsampling ratios (`24kHz` → `8kHz`) to reduce aliasing, paired with chunk-boundary-safe encoders/decoders for both `pcm_s16le` (STT input) and `pcm_f32le` (Mistral TTS output).
 - **[`VoiceActivityDetector`](src/main/java/com/landvoigtit/audio/VoiceActivityDetector.java)**: RMS energy detector with hysteresis and silence hangover timer tracking states (`SILENCE`, `SPEECH_STARTED`, `SPEECH_ACTIVE`, `SPEECH_ENDED`).
 
 ### 3.4 Call Session, RAG & AI Orchestration (`com.landvoigtit.session`, `com.landvoigtit.ai`)
 - **[`CallSessionManager`](src/main/java/com/landvoigtit/session/CallSessionManager.java)**, **[`CallSession`](src/main/java/com/landvoigtit/session/CallSession.java)** & **[`ConversationSessionLogger`](src/main/java/com/landvoigtit/session/ConversationSessionLogger.java)**: Maintains call state, bridges SIP signaling with RTP sessions, coordinates VAD, drives the AI pipeline, and optionally writes per-call JSONL conversation and RAG audit logs on a dedicated background writer thread (`session-log-writer`).
+- **[`AiVoiceSession`](src/main/java/com/landvoigtit/ai/AiVoiceSession.java)** & **[`AiVoicePipelineFactory`](src/main/java/com/landvoigtit/ai/AiVoicePipelineFactory.java)**: Pluggable provider seam focused on EU-centric backends ([ADR-0004](docs/adr/0004-vad-gated-cascaded-mistral-pipeline.md), [ADR-0008](docs/adr/0008-eu-centric-ai-pipelines-remove-openai.md)), selecting between `mistral` (default runtime) and `echo` (local loopback / `%test`).
 - **[`FileSystemMarkdownRetriever`](src/main/java/com/landvoigtit/ai/knowledge/FileSystemMarkdownRetriever.java)** & **[`MarkdownSectionScorer`](src/main/java/com/landvoigtit/ai/knowledge/MarkdownSectionScorer.java)** (`com.landvoigtit.ai.knowledge`): Implements the async [`KnowledgeRetriever`](src/main/java/com/landvoigtit/ai/knowledge/KnowledgeRetriever.java) seam ([ADR-0007](docs/adr/0007-on-demand-markdown-section-retrieval.md)). Runs per-turn streaming filesystem scans on named virtual threads (`md-rag-*`), never preloading `.md` files into memory and immediately reflecting external disk edits.
 - **[`MistralVoicePipeline`](src/main/java/com/landvoigtit/ai/mistral/MistralVoicePipeline.java)** (`com.landvoigtit.ai.mistral`): Non-blocking cascaded realtime pipeline (with Vert.x `WebSocketClientOptions` sized to `4 MB` max frame / `8 MB` max message to accommodate large streaming TTS audio deltas) combining:
   - **[`MistralRealtimeSttSession`](src/main/java/com/landvoigtit/ai/mistral/MistralRealtimeSttSession.java)**: Pre-warmed, VAD-gated WebSocket client for `/v1/audio/transcriptions/realtime` (`voxtral-mini-transcribe-realtime-3`, `16kHz pcm_s16le`, default German `de`), sending audio only during active caller speech (`$0` billed during silence).
   - **[`MistralChatStreamClient`](src/main/java/com/landvoigtit/ai/mistral/MistralChatStreamClient.java)** & **[`MistralPromptComposer`](src/main/java/com/landvoigtit/ai/mistral/MistralPromptComposer.java)**: Streams SSE token deltas from `POST /v1/chat/completions` (`mistral-small-latest`) using a spoken-telephony system prompt, optional static context, transient per-turn retrieved Markdown sections (`composeTurnSystemPrompt`), and bounded per-call turn history.
   - **[`MistralRealtimeTtsSession`](src/main/java/com/landvoigtit/ai/mistral/MistralRealtimeTtsSession.java)**: Persistent WebSocket client for `/v1/audio/speech/realtime?model=voxtral-mini-tts-3-0` (configures `session.update` with `voice_id` default `voice_481` *Heidi* and `response_format: "pcm"`, streams tokens via `input_text.append` using `"text"`). Speaks an initial German TTS greeting upon call pickup, decodes inbound `24kHz` mono `pcm_f32le` deltas to `8kHz` telephony PCM via `LittleEndianFloat32PcmStreamDecoder`, logs close codes/reasons, automatically reconnects and replays an unstarted turn once if the socket closes unexpectedly, and rotates/resets cleanly on caller barge-in.
-- **[`OpenAiRealtimeVoicePipeline`](src/main/java/com/landvoigtit/ai/OpenAiRealtimeVoicePipeline.java)**: WebSocket client connecting directly to the OpenAI Realtime API (`wss://api.openai.com/v1/realtime`). Configures native `g711_alaw` or `g711_ulaw` streams for zero-transcoding overhead, forwarding caller speech and receiving synthesized audio chunks.
 - **[`EchoAiVoicePipeline`](src/main/java/com/landvoigtit/ai/EchoAiVoicePipeline.java)**: Built-in loopback pipeline for offline and local LAN verification. Plays a welcome chime upon connection and echoes the caller's spoken audio bursts back over RTP.
 
 ### 3.5 Management & Diagnostics (`com.landvoigtit.api`)
@@ -123,168 +123,10 @@ The implementation is organized into modular packages under `src/main/java/com/l
 
 ---
 
-## 4. Grandstream HT-813 Configuration Guide
+## 4. Operational Guides & Hardware Setup
 
-The Grandstream HT-813 has two telephony ports:
-1. **FXS Port (Green)**: Connects to an analog phone handset. Lifting the handset dials the AI agent directly.
-2. **FXO Port (Blue/Black)**: Connects to the physical PSTN landline wall jack. Incoming telephone rings are unconditionally forwarded to Quarkus.
+Detailed deployment, hardware, and runtime configuration guides live in [`docs/`](docs/):
 
-### 4.1 Basic Network Settings
-1. Log into the HT-813 Web UI (default IP obtained via DHCP, default password `admin`).
-2. Navigate to **Basic Settings**:
-   - Ensure the HT-813 is on the same local subnet as the Quarkus server (or routable without NAT).
-   - **Unconditional Call Forward to VOIP**:
-     - **User ID**: `9999` (or `agent`)
-     - **SIP Server**: `<Quarkus-Host-IP>` (e.g., `192.168.1.121`)
-     - **SIP Destination Port**: `5060`
-     *(This is the primary setting in Basic Settings that directs incoming PSTN/FXO calls directly to the Quarkus SIP server).*
-
-### 4.2 FXS Port Configuration (Analog Phone -> AI Agent)
-Navigate to the **FXS Port** tab:
-- **Account Active**: `Yes`
-- **Primary SIP Server**: `<Quarkus-Host-IP>:5060` (e.g. `192.168.1.121:5060`)
-- **SIP Transport**: `UDP`
-- **SIP Registration**: `Yes` (HT-813 will register with Quarkus)
-- **SIP User ID**: `ht813-fxs`
-- **Authenticate ID**: `ht813-fxs`
-- **Authenticate Password**: (leave blank or arbitrary string)
-- **Off-Hook Auto-Dial**: `agent` (or `100` — automatically calls the Quarkus gateway as soon as the handset is picked up)
-- **Voice Frames per TX**: `2` (corresponds to `20ms` ptime: 2 x 10ms = 20ms / 160 bytes)
-- **Preferred Vocoder**:
-  - Choice 1: `G.711 A-law` (PCMA)
-  - Choice 2: `G.711 u-law` (PCMU)
-- **Disable Call-Waiting**: `Yes`
-- **Symmetric RTP**: `Yes`
-- **Jitter Buffer Type**: `Adaptive`
-
-### 4.3 FXO Port Configuration (PSTN Landline Trunk -> AI Agent)
-Navigate to the **FXO Port** tab:
-- **Account Active**: `Yes`
-- **Primary SIP Server**: `<Quarkus-Host-IP>:5060` (e.g., `192.168.1.121`)
-- **SIP Transport**: `UDP`
-- **SIP User ID**: `ht813-fxo`
-- **Authenticate ID**: `ht813-fxo`
-- **Outgoing Call without Registration**: `Yes`
-- **Preferred Vocoder**:
-  - Choice 1: `G.711 A-law` (PCMA)
-  - Choice 2: `G.711 u-law` (PCMU)
-- **Voice Frames per TX**: `2` (20ms / 160 bytes)
-- **Symmetric RTP**: `Yes`
-- **Number of Rings Before Pickup**: `2` (allows Caller ID reception from the PSTN line before forwarding)
-- **PSTN Ring Thru FXS**: `No` (or `Yes` if you want the analog handset on FXS to ring simultaneously)
-- **Stage Method (1/2)**: `1` (Direct 1-stage dialing, no second dial tone)
-- **PSTN Disconnect Tone Detection**:
-  - **Enable Current Disconnect**: `Yes` (Threshold: `100` ms)
-  - **Enable PSTN Disconnect Tone Detection**: `Yes`
-  - **PSTN Disconnect Tone**: `f1=420@-32,f2=420@-32,c=400/400;` (standard 420Hz Austrian / European busy tone for immediate SIP BYE generation when caller hangs up)
-- **AC Termination Model**: Country-based (e.g. `AUSTRIA` or `GERMANY`) or `600R -- 600 ohms`
-
----
-
-## 5. Configuration & Testing
-
-### 5.1 Gateway Configuration (`application.properties`)
-```properties
-# Quarkus Voice Gateway Configuration
-quarkus.http.port=8080
-
-# SIP Signaling
-voice.sip.host=0.0.0.0
-voice.sip.port=5060
-# Optional: Set explicitly if behind Docker or NAT
-# voice.sip.advertised-ip=192.168.1.150
-
-# RTP Media Engine
-voice.rtp.port-min=10000
-voice.rtp.port-max=10200
-voice.rtp.ptime-ms=20
-
-# Audio & DSP
-voice.audio.preferred-codec=PCMA
-voice.audio.vad-rms-threshold=350.0
-voice.audio.vad-silence-ms=600
-
-# AI Voice Pipeline
-# Provider: 'mistral' (default runtime), 'openai-realtime', or 'echo' (local loopback)
-voice.ai.provider=mistral
-%test.voice.ai.provider=echo
-voice.ai.system-prompt=Du bist ein freundlicher, kompetenter KI-Telefonassistent. Antworte kurz, klar und natuerlich auf Deutsch ohne Markdown, Listen oder Emojis.
-
-# Mistral AI Realtime Pipeline (STT WS -> Chat SSE -> TTS WS)
-voice.ai.mistral.api-key=${MISTRAL_API_KEY:}
-voice.ai.mistral.stt-model=voxtral-mini-transcribe-realtime-3
-voice.ai.mistral.llm-model=mistral-small-latest
-voice.ai.mistral.tts-model=voxtral-mini-tts-3-0
-voice.ai.mistral.voice-id=voice_481
-voice.ai.mistral.language=de
-voice.ai.mistral.greeting-message=Guten Tag! Wie kann ich Ihnen helfen?
-voice.ai.mistral.additional-prompt=
-
-# On-Demand Markdown Knowledge Retrieval (External Filesystem, Per-Turn)
-voice.ai.knowledge.enabled=false
-# voice.ai.knowledge.directory=/path/to/markdown/knowledge
-voice.ai.knowledge.max-depth=5
-voice.ai.knowledge.max-file-bytes=1048576
-voice.ai.knowledge.max-sections=3
-voice.ai.knowledge.max-section-chars=1500
-voice.ai.knowledge.max-context-chars=4000
-voice.ai.knowledge.min-score=1.0
-
-# Per-Call Conversation & RAG Session Logging (JSONL)
-voice.session-log.enabled=false
-# voice.session-log.directory=/path/to/session-logs
-voice.session-log.include-rag-content=false
-```
-
-### 5.2 Verification
-1. **Configure API Key, Welcome Message & Optional RAG / Session Logging (for `mistral` runtime)**:
-   Provide a Mistral API key from a billed workspace (unfunded/experiment workspaces return HTTP `402` on realtime audio WebSockets) via `.env` (git-ignored) or environment variable, and optionally override the spoken greeting and enable external Markdown RAG and JSONL session logs:
-   ```dotenv
-   MISTRAL_API_KEY=<your-mistral-api-key>
-   voice.ai.mistral.greeting-message=Grüss Gott! Wie kann ich Ihnen helfen?
-   voice.ai.knowledge.enabled=true
-   voice.ai.knowledge.directory=/path/to/rag-data
-   voice.session-log.enabled=true
-   voice.session-log.directory=/path/to/session-logs
-   ```
-   *(Direct property names such as `voice.ai.mistral.api-key=<your-key>` work inside Quarkus `.env`, and environment variables such as `VOICE_AI_MISTRAL_GREETING_MESSAGE` or `-Dvoice.ai.mistral.greeting-message=...` work in containers/CLI. Changing the greeting requires restarting the app, whereas `.md` edits in `rag-data/` take effect immediately on the next turn.)*
-2. **Run Unit & Integration Tests**:
-   ```bash
-   ./mvnw test
-   ```
-3. **Start Gateway in Dev Mode**:
-   ```bash
-   ./mvnw quarkus:dev
-   ```
-4. **Inspect Gateway & Active Calls**:
-   ```bash
-   curl -s http://localhost:8080/api/calls/status | jq .
-   curl -s http://localhost:8080/q/health/ready | jq .
-   ```
-5. **Place a Test Call**:
-   Pick up the telephone connected to the FXS port of the HT-813 (or call the PSTN landline number connected to FXO). With the default `mistral` provider you will hear the German greeting (`Guten Tag! Wie kann ich Ihnen helfen?`) and live conversational replies; with `voice.ai.provider=echo` you will hear the welcome chime and crisp 20ms loopback audio.
-
-### 5.3 Verified Live Call Trace (HT-813 FXO Forward)
-Below is an excerpt from a verified live call forwarded from an HT-813 FXO port through Quarkus Voice Gateway:
-
-```text
-INFO  [SipUdpServer] SIP Request INVITE (Call-ID: 944058644-5062-1@BJC.BGI.B.DI) from 192.168.1.38:5062
-INFO  [SipUdpServer] Negotiated codec PT 8 with 192.168.1.38:5014
-INFO  [RtpEndpointSession] RTP socket bound to port 10000
-INFO  [AiVoicePipelineFactory] Selecting AI voice pipeline provider: echo
-INFO  [CallSessionManager] Created call session with RTP port 10000, codec PT 8
-INFO  [EchoAiVoicePipeline] Starting Echo AI pipeline. Playing welcome chime...
-INFO  [SipUdpServer] Sent 200 OK with SDP answer (RTP port: 10000)
-INFO  [SipUdpServer] SIP Request ACK from 192.168.1.38:5062
-INFO  [SipUdpServer] Call established successfully (ACK received)
-INFO  [RtpEndpointSession] Symmetric RTP latched to 192.168.1.38:5014
-INFO  [CallSession] Barge-in detected! Flushed outbound RTP queue and notifying AI
-INFO  [EchoAiVoicePipeline] Caller speech finished (5920 bytes). Echoing audio back...
-INFO  [CallSession] Barge-in detected! Flushed outbound RTP queue and notifying AI
-INFO  [EchoAiVoicePipeline] Caller speech finished (12000 bytes). Echoing audio back...
-INFO  [SipUdpServer] SIP Request BYE from 192.168.1.38:5062
-INFO  [CallSession] Terminating CallSession (duration: 16761 ms)
-INFO  [CallSessionManager] Call session removed. Remaining active calls: 0
-INFO  [SipUdpServer] Call terminated (BYE processed)
-INFO  [RtpEndpointSession] RTP socket closed on port 10000
-```
+- **Grandstream HT-813 Setup & Live Call Trace**: See [`docs/ht813-setup.md`](docs/ht813-setup.md) for Basic Settings, FXO port configuration (including European/Austrian disconnect tone settings), and a verified HT-813 FXO call trace.
+- **Gateway Configuration & Docker Deployment**: See [`docs/configuration.md`](docs/configuration.md) for the complete `voice.*` property reference, `.env`/container deployment, and packaging instructions.
+- **On-Demand Markdown RAG & Session Logging**: See [`docs/rag-and-logging.md`](docs/rag-and-logging.md) for external `.md` knowledge directory setup, tuning, and per-call JSONL audit logs.

@@ -1,6 +1,6 @@
 # ADR-0004: Support Pluggable AI Voice Pipelines with a VAD-Gated Cascaded Mistral Default
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by [ADR-0008](0008-eu-centric-ai-pipelines-remove-openai.md))
 - **Date:** 2026-11-26
 
 ## Context and Problem Statement
@@ -56,10 +56,10 @@ In `MistralVoicePipeline`:
 
 ## Links / References
 
-- `sip-agent-center/src/main/java/com/landvoigtit/ai/AiVoiceSession.java`
-- `sip-agent-center/src/main/java/com/landvoigtit/ai/AiVoicePipelineFactory.java`
-- `sip-agent-center/src/main/java/com/landvoigtit/ai/mistral/MistralVoicePipeline.java`
-- `sip-agent-center/src/main/java/com/landvoigtit/ai/OpenAiRealtimeVoicePipeline.java`
-- `sip-agent-center/src/main/java/com/landvoigtit/audio/VoiceActivityDetector.java`
-- `sip-agent-center/src/main/java/com/landvoigtit/audio/PcmResampler.java`
+- `src/main/java/com/landvoigtit/ai/AiVoiceSession.java`
+- `src/main/java/com/landvoigtit/ai/AiVoicePipelineFactory.java`
+- `src/main/java/com/landvoigtit/ai/mistral/MistralVoicePipeline.java`
+- `src/main/java/com/landvoigtit/ai/OpenAiRealtimeVoicePipeline.java`
+- `src/main/java/com/landvoigtit/audio/VoiceActivityDetector.java`
+- `src/main/java/com/landvoigtit/audio/PcmResampler.java`
 - [ADR-0005: Isolate Static Prompt Composition as the Seam for Future RAG Integration](0005-static-prompt-seam-for-future-rag.md)

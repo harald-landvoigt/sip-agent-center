@@ -58,7 +58,7 @@ Cloud AI voice services deliver synthesized audio in irregular bursts (WebSocket
 
 ## Links / References
 
-- `sip-agent-center/src/main/java/com/landvoigtit/rtp/RtpEndpointSession.java`
-- `sip-agent-center/src/main/java/com/landvoigtit/session/CallSession.java`
-- `sip-agent-center/src/main/java/com/landvoigtit/audio/G711Codec.java`
+- `src/main/java/com/landvoigtit/rtp/RtpEndpointSession.java`
+- `src/main/java/com/landvoigtit/session/CallSession.java`
+- `src/main/java/com/landvoigtit/audio/G711Codec.java`
 - [AGENTS.md — Section 2 (Telephony & Concurrency Rules)](../../AGENTS.md)

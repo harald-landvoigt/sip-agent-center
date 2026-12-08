@@ -116,13 +116,13 @@ class MistralRealtimeTtsSessionTest {
                 }
         )) {
             session.connect();
-            session.appendText("Für Rotwild ");
-            session.appendText("gelten folgende Schusszeiten.");
+            session.appendText("Für den Kundenservice ");
+            session.appendText("gelten folgende Öffnungszeiten.");
             session.flushTurn();
 
             assertTrue(speechDoneLatch.await(5, TimeUnit.SECONDS), "Replayed turn did not complete");
             assertEquals(2, connectionCount.get(), "Expected automatic reconnect on gen=2");
-            assertEquals(List.of("Für Rotwild gelten folgende Schusszeiten."), replayedTexts);
+            assertEquals(List.of("Für den Kundenservice gelten folgende Öffnungszeiten."), replayedTexts);
             assertTrue(audioCallbacks.get() >= 1, "Expected synthesized audio callback after replay");
             assertEquals(1, speechDoneCount.get(), "Expected exactly one speechDone notification");
         }
@@ -338,11 +338,6 @@ class MistralRealtimeTtsSessionTest {
             @Override public String ttsModel() { return "voxtral-mini-tts-3-0"; }
             @Override public String voiceId() { return "voice_481"; }
             @Override public int ttsSampleRate() { return 24000; }
-            @Override public String greetingMessage() { return "Guten Tag!"; }
-            @Override public String language() { return "de"; }
-            @Override public Optional<String> additionalPrompt() { return Optional.empty(); }
-            @Override public int maxHistoryTurns() { return 10; }
-            @Override public int minSpeechMs() { return 240; }
         };
     }
 }

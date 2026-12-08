@@ -35,7 +35,6 @@ public class AiVoicePipelineFactory {
         LOG.infof("[%s] Selecting AI voice pipeline provider: %s", callSession.getCallId(), provider);
 
         return switch (provider) {
-            case "openai-realtime", "openai" -> new OpenAiRealtimeVoicePipeline(vertx, config);
             case "mistral" -> new MistralVoicePipeline(
                     vertx,
                     config,

@@ -45,7 +45,7 @@ All Java code in this repository must strictly adhere to the following rules:
 - **Pattern Matching & Switch Expressions**: Prefer Java 21 enhanced `switch` expressions and pattern matching over cascading `if-else if-else` trees:
   ```java
   return switch (provider) {
-      case "openai-realtime", "openai" -> new OpenAiRealtimeVoicePipeline(vertx, config);
+      case "mistral" -> new MistralVoicePipeline(vertx, config, knowledgeRetriever, sessionLog);
       case "echo" -> new EchoAiVoicePipeline();
       default -> new EchoAiVoicePipeline();
   };

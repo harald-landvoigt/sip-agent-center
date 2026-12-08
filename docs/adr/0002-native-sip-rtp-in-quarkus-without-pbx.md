@@ -50,9 +50,9 @@ Connecting a physical Grandstream HT-813 Analog Telephone Adapter (FXS/FXO) to r
 
 ## Links / References
 
-- `sip-agent-center/src/main/java/com/landvoigtit/sip/SipUdpServer.java`
-- `sip-agent-center/src/main/java/com/landvoigtit/sip/SipParser.java`
-- `sip-agent-center/src/main/java/com/landvoigtit/sip/SdpNegotiator.java`
-- `sip-agent-center/src/main/java/com/landvoigtit/rtp/RtpPacket.java`
-- `sip-agent-center/src/main/java/com/landvoigtit/rtp/RtpPortPool.java`
+- `src/main/java/com/landvoigtit/sip/SipUdpServer.java`
+- `src/main/java/com/landvoigtit/sip/SipParser.java`
+- `src/main/java/com/landvoigtit/sip/SdpNegotiator.java`
+- `src/main/java/com/landvoigtit/rtp/RtpPacket.java`
+- `src/main/java/com/landvoigtit/rtp/RtpPortPool.java`
 - [ARCHITECTURE.md](../../ARCHITECTURE.md)

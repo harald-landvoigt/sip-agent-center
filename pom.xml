@@ -6,6 +6,24 @@
     <version>1.0.0-SNAPSHOT</version>
     <packaging>quarkus</packaging>
 
+    <name>SIP Agent Center</name>
+    <description>Native Quarkus SIP/RTP voice gateway connecting Grandstream HT-813 and similar ATAs to EU-centric AI voice pipelines.</description>
+    <url>https://github.com/harald-landvoigt/sip-agent-center</url>
+
+    <licenses>
+        <license>
+            <name>Apache License, Version 2.0</name>
+            <url>https://www.apache.org/licenses/LICENSE-2.0</url>
+            <distribution>repo</distribution>
+        </license>
+    </licenses>
+
+    <scm>
+        <connection>scm:git:https://github.com/harald-landvoigt/sip-agent-center.git</connection>
+        <developerConnection>scm:git:git@github.com:harald-landvoigt/sip-agent-center.git</developerConnection>
+        <url>https://github.com/harald-landvoigt/sip-agent-center</url>
+    </scm>
+
     <properties>
         <compiler-plugin.version>3.16.0</compiler-plugin.version>
         <maven.compiler.release>21</maven.compiler.release>

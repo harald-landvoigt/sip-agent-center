@@ -59,14 +59,23 @@ public interface VoiceGatewayConfig {
         @WithDefault("echo")
         String provider();
 
-        Optional<String> wsUrl();
-
         Optional<String> apiKey();
 
-        @WithDefault("gpt-4o-realtime-preview")
-        String model();
-
         Optional<String> systemPrompt();
+
+        Optional<String> additionalPrompt();
+
+        @WithDefault("Guten Tag! Wie kann ich Ihnen helfen?")
+        String greetingMessage();
+
+        @WithDefault("de")
+        String language();
+
+        @WithDefault("10")
+        int maxHistoryTurns();
+
+        @WithDefault("240")
+        int minSpeechMs();
 
         MistralConfig mistral();
 
@@ -121,19 +130,5 @@ public interface VoiceGatewayConfig {
 
         @WithDefault("24000")
         int ttsSampleRate();
-
-        @WithDefault("Guten Tag! Wie kann ich Ihnen helfen?")
-        String greetingMessage();
-
-        @WithDefault("de")
-        String language();
-
-        Optional<String> additionalPrompt();
-
-        @WithDefault("10")
-        int maxHistoryTurns();
-
-        @WithDefault("240")
-        int minSpeechMs();
     }
 }
