@@ -14,7 +14,8 @@ Security fixes are provided on the latest `main` branch and the corresponding co
 - **Unauthenticated Management REST API (`TCP 8080`)**: Endpoints such as `GET /api/calls`, `GET /api/calls/status`, and `DELETE /api/calls/{callId}` do not enforce HTTP authentication.
 - **Host Networking in Docker Compose**: [`docker-compose.yml`](docker-compose.yml) sets `network_mode: host`, which binds `0.0.0.0:5060` (SIP) and `0.0.0.0:8080` (HTTP) directly on the host network interfaces.
 
-> **WARNING:** Never expose UDP port `5060` or TCP port `8080` to the public internet. Unauthenticated internet access allows anyone to initiate SIP calls, terminate active calls, and consume your Mistral AI API quota. Always restrict host firewall rules so only your trusted LAN / ATA IP address can reach those ports.
+> [!CAUTION]
+> **Never expose UDP port `5060` or TCP port `8080` to the public internet.** Unauthenticated internet access allows anyone to initiate SIP calls, terminate active calls, and consume your Mistral AI API quota. Always restrict host firewall rules so only your trusted LAN / ATA IP address can reach those ports.
 
 ### Operational Hardening Checklist
 

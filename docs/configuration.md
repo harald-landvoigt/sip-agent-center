@@ -51,7 +51,8 @@ Default values live in [`src/main/resources/application.properties`](../src/main
 
 ## Network Ports & Firewall
 
-`sip-agent-center` is intended for **trusted LAN deployments** alongside your ATA (see [`../SECURITY.md`](../SECURITY.md)). Restrict inbound traffic to your LAN / ATA IP:
+> [!CAUTION]
+> **Trusted LAN deployments only:** `5060/UDP` and `8080/TCP` are unauthenticated. Restrict inbound firewall rules to your LAN / ATA IP (see [`../SECURITY.md`](../SECURITY.md)).
 
 | Port / Protocol | Direction | Purpose | Exposure |
 |---|---|---|---|
