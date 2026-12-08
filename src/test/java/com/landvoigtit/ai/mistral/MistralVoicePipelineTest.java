@@ -385,11 +385,6 @@ class MistralVoicePipelineTest {
             @Override public String ttsModel() { return "voxtral-mini-tts-3-0"; }
             @Override public String voiceId() { return "voice_481"; }
             @Override public int ttsSampleRate() { return 24000; }
-            @Override public String greetingMessage() { return "Guten Tag! Wie kann ich Ihnen helfen?"; }
-            @Override public String language() { return "de"; }
-            @Override public Optional<String> additionalPrompt() { return Optional.of(STATIC_CONTEXT); }
-            @Override public int maxHistoryTurns() { return 10; }
-            @Override public int minSpeechMs() { return 240; }
         };
 
         final VoiceGatewayConfig.KnowledgeConfig knowledge = new VoiceGatewayConfig.KnowledgeConfig() {
@@ -407,6 +402,11 @@ class MistralVoicePipelineTest {
             @Override public String provider() { return "mistral"; }
             @Override public Optional<String> apiKey() { return Optional.empty(); }
             @Override public Optional<String> systemPrompt() { return Optional.empty(); }
+            @Override public Optional<String> additionalPrompt() { return Optional.of(STATIC_CONTEXT); }
+            @Override public String greetingMessage() { return "Guten Tag! Wie kann ich Ihnen helfen?"; }
+            @Override public String language() { return "de"; }
+            @Override public int maxHistoryTurns() { return 10; }
+            @Override public int minSpeechMs() { return 240; }
             @Override public VoiceGatewayConfig.MistralConfig mistral() { return mistral; }
             @Override public VoiceGatewayConfig.KnowledgeConfig knowledge() { return knowledge; }
         };

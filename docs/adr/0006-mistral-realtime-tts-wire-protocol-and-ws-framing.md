@@ -62,10 +62,10 @@ Specifically:
 
 ## Links / References
 
-- `sip-agent-center/src/main/java/com/landvoigtit/ai/mistral/MistralVoicePipeline.java`
-- `sip-agent-center/src/main/java/com/landvoigtit/ai/mistral/MistralRealtimeTtsSession.java`
-- `sip-agent-center/src/main/java/com/landvoigtit/audio/PcmCodec.java`
-- `sip-agent-center/src/main/java/com/landvoigtit/audio/PcmResampler.java`
-- `sip-agent-center/src/test/java/com/landvoigtit/ai/mistral/MistralVoicePipelineTest.java`
-- `sip-agent-center/src/test/java/com/landvoigtit/audio/PcmCodecTest.java`
+- `src/main/java/com/landvoigtit/ai/mistral/MistralVoicePipeline.java`
+- `src/main/java/com/landvoigtit/ai/mistral/MistralRealtimeTtsSession.java`
+- `src/main/java/com/landvoigtit/audio/PcmCodec.java`
+- `src/main/java/com/landvoigtit/audio/PcmResampler.java`
+- `src/test/java/com/landvoigtit/ai/mistral/MistralVoicePipelineTest.java`
+- `src/test/java/com/landvoigtit/audio/PcmCodecTest.java`
 - [ADR-0004: Support Pluggable AI Voice Pipelines with a VAD-Gated Cascaded Mistral Default](0004-vad-gated-cascaded-mistral-pipeline.md)

@@ -34,16 +34,16 @@ class ConversationSessionLoggerTest {
 
         handle.logCallStarted("mistral", "sip:caller@lan", "sip:agent@lan", 8);
         handle.logGreeting("Guten Tag!");
-        handle.logCallerTranscript(1L, "Wann sind die Schusszeiten fuer Rehwild?");
+        handle.logCallerTranscript(1L, "Wann sind die Oeffnungszeiten vom Kundenservice?");
         handle.logRagRetrieval(
                 1L,
-                "Wann sind die Schusszeiten fuer Rehwild?",
-                List.of(new MarkdownSection("schusszeiten.md", "Rehwild", "Klasse drei Bock 01.05 bis 30.09", 7.25)),
+                "Wann sind die Oeffnungszeiten vom Kundenservice?",
+                List.of(new MarkdownSection("oeffnungszeiten.md", "Kundenservice", "Montag bis Donnerstag 08:00 bis 17:00 Uhr", 7.25)),
                 3L,
                 false,
                 null
         );
-        handle.logAssistantReply(1L, "Ab erstem Mai.", 420L);
+        handle.logAssistantReply(1L, "Montag bis Donnerstag ab acht Uhr.", 420L);
         handle.logBargeIn(2L);
         handle.logCallEnded(5000L);
         logger.shutdown();
@@ -63,8 +63,8 @@ class ConversationSessionLoggerTest {
         assertEquals(1, ragEvent.path("matchCount").asInt());
         assertEquals(3L, ragEvent.path("elapsedMs").asLong());
         assertFalse(ragEvent.path("superseded").asBoolean());
-        assertEquals("schusszeiten.md", ragEvent.path("sections").get(0).path("sourceFile").asText());
-        assertEquals("Rehwild", ragEvent.path("sections").get(0).path("headingPath").asText());
+        assertEquals("oeffnungszeiten.md", ragEvent.path("sections").get(0).path("sourceFile").asText());
+        assertEquals("Kundenservice", ragEvent.path("sections").get(0).path("headingPath").asText());
         assertFalse(ragEvent.path("sections").get(0).has("content"), "content should be omitted when includeRagContent=false");
     }
 
@@ -76,8 +76,8 @@ class ConversationSessionLoggerTest {
         final ConversationSessionLogger.SessionLogHandle handle = logger.openSession("call-content");
         handle.logRagRetrieval(
                 1L,
-                "Brunftzeit",
-                List.of(new MarkdownSection("rehwild-rag.md", "Fortpflanzung", "Mitte Juli bis Mitte August.", 5.0)),
+                "Versandzeiten",
+                List.of(new MarkdownSection("versand.md", "Expressversand", "Bestellungen bis 13 Uhr gehen am selben Tag raus.", 5.0)),
                 1L,
                 false,
                 null
@@ -89,7 +89,7 @@ class ConversationSessionLoggerTest {
             logFile = list.findFirst().orElseThrow();
         }
         final JsonNode ragEvent = MAPPER.readTree(Files.readAllLines(logFile, StandardCharsets.UTF_8).get(0));
-        assertEquals("Mitte Juli bis Mitte August.", ragEvent.path("sections").get(0).path("content").asText());
+        assertEquals("Bestellungen bis 13 Uhr gehen am selben Tag raus.", ragEvent.path("sections").get(0).path("content").asText());
     }
 
     @Test

@@ -63,6 +63,20 @@ public interface VoiceGatewayConfig {
 
         Optional<String> systemPrompt();
 
+        Optional<String> additionalPrompt();
+
+        @WithDefault("Guten Tag! Wie kann ich Ihnen helfen?")
+        String greetingMessage();
+
+        @WithDefault("de")
+        String language();
+
+        @WithDefault("10")
+        int maxHistoryTurns();
+
+        @WithDefault("240")
+        int minSpeechMs();
+
         MistralConfig mistral();
 
         KnowledgeConfig knowledge();
@@ -116,19 +130,5 @@ public interface VoiceGatewayConfig {
 
         @WithDefault("24000")
         int ttsSampleRate();
-
-        @WithDefault("Guten Tag! Wie kann ich Ihnen helfen?")
-        String greetingMessage();
-
-        @WithDefault("de")
-        String language();
-
-        Optional<String> additionalPrompt();
-
-        @WithDefault("10")
-        int maxHistoryTurns();
-
-        @WithDefault("240")
-        int minSpeechMs();
     }
 }
