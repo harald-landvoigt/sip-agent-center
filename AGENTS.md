@@ -69,8 +69,9 @@ All Java code in this repository must strictly adhere to the following rules:
 - Outbound RTP packet transmission requires high-precision pacing using `System.nanoTime()` (`20_000_000 ns` per frame).
 - Never use `Thread.sleep(20)` alone without measuring elapsed wall-clock nanoseconds; timer drift causes packet jitter and buffer underruns in hardware ATAs.
 
-### 2.3 Instant Barge-In & State Synchronization
-- When human speech is detected during AI audio playback (`VoiceActivityDetector.VadState.SPEECH_STARTED`), the outbound RTP queue must be immediately flushed (`flushOutboundAudio()`) and the upstream AI pipeline notified (`onBargeIn()`).
+### 2.3 Noise-Resilient Barge-In & State Synchronization
+- While AI audio is playing or queued in RTP, evaluate inbound frames with `VoiceActivityDetector.processBargeInFrame(...)` (`voice.audio.barge-in-rms-threshold`, `voice.audio.barge-in-min-speech-ms`) rather than the sensitive idle VAD threshold, dropping unconfirmed echo/noise without forwarding it to STT.
+- Upon `VoiceActivityDetector.BargeInStatus.CONFIRMED`, immediately flush the outbound RTP queue (`flushOutboundAudio()`), notify the upstream AI pipeline (`onBargeIn()`), and replay the buffered candidate frames starting with `SPEECH_STARTED` so intentional interruptions are not clipped (see [ADR-0009](docs/adr/0009-noise-resilient-barge-in-and-ask-back-recovery.md)).
 
 ---
 

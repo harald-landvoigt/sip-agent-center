@@ -56,7 +56,9 @@ public class CallSessionManager {
         final VoiceActivityDetector vad = new VoiceActivityDetector(
                 config.audio().vadRmsThreshold(),
                 config.audio().vadSilenceMs(),
-                config.rtp().ptimeMs()
+                config.rtp().ptimeMs(),
+                config.audio().bargeInRmsThreshold(),
+                config.audio().bargeInMinSpeechMs()
         );
 
         final CompletableFuture<CallSession> future = new CompletableFuture<>();

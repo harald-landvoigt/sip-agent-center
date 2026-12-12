@@ -30,6 +30,7 @@ public class EchoAiVoicePipeline implements AiVoiceSession {
         // Generate a 400ms pleasant two-tone chime (523Hz C5 -> 659Hz E5)
         final short[] chimePcm = generateChime(400, 523.25, 659.25);
         callSession.sendOutboundPcm16Audio(chimePcm);
+        callSession.setAiSpeaking(false);
     }
 
     @Override
@@ -57,6 +58,7 @@ public class EchoAiVoicePipeline implements AiVoiceSession {
 
                 // Echo the recorded audio back over RTP
                 callSession.sendOutboundG711Audio(recordedSpeech);
+                callSession.setAiSpeaking(false);
             }
         }
     }

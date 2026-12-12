@@ -40,6 +40,7 @@ class MistralVoicePipelineTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String STATIC_CONTEXT = "Unsere Firma heisst Landvoigt IT in Wien.";
+    private static final String BARGE_IN_PROMPT = "Entschuldigung, wollten Sie etwas sagen?";
 
     private Vertx vertx;
     private HttpServer mockServer;
@@ -50,17 +51,21 @@ class MistralVoicePipelineTest {
     private final AtomicReference<String> capturedTtsResponseFormat = new AtomicReference<>();
     private final AtomicReference<Boolean> ttsUpdateHadForbiddenFields = new AtomicReference<>(false);
     private final AtomicReference<String> capturedSystemPrompt = new AtomicReference<>();
+    private final AtomicReference<String> mockSttTranscript = new AtomicReference<>("Wo befinden Sie sich?");
     private final List<String> synthesizedTexts = new CopyOnWriteArrayList<>();
     private final AtomicInteger sttAudioChunksReceived = new AtomicInteger();
 
     private CountDownLatch greetingSynthesizedLatch;
     private CountDownLatch replySynthesizedLatch;
+    private CountDownLatch bargeInPromptSynthesizedLatch;
 
     @BeforeEach
     void setUp() throws Exception {
         vertx = Vertx.vertx();
         greetingSynthesizedLatch = new CountDownLatch(1);
         replySynthesizedLatch = new CountDownLatch(1);
+        bargeInPromptSynthesizedLatch = new CountDownLatch(1);
+        mockSttTranscript.set("Wo befinden Sie sich?");
 
         final HttpServerOptions serverOptions = new HttpServerOptions()
                 .setMaxWebSocketFrameSize(4 * 1024 * 1024)
@@ -146,6 +151,125 @@ class MistralVoicePipelineTest {
             assertTrue(sttAudioChunksReceived.get() >= 1, "Expected VAD-gated audio chunks sent to STT");
             assertTrue(capturedSystemPrompt.get().contains(STATIC_CONTEXT), "Static prompt text missing in system prompt");
             assertTrue(synthesizedTexts.stream().anyMatch(t -> t.contains("Gerne helfe ich Ihnen weiter.")));
+            assertFalse(synthesizedTexts.stream().anyMatch(t -> t.contains(BARGE_IN_PROMPT)),
+                    "Ask-back prompt must not play when caller spoke valid speech");
+        } finally {
+            callSession.close();
+        }
+    }
+
+    @Test
+    void testBargeInNoiseWithEmptyTranscriptAsksCallerBack(@TempDir final Path sessionLogDir) throws Exception {
+        mockSttTranscript.set("...");
+        final VoiceGatewayConfig config = createTestConfig(serverPort, false, null, sessionLogDir.toString());
+        final ConversationSessionLogger sessionLogger = new ConversationSessionLogger(config);
+        final RtpPortPool portPool = new RtpPortPool();
+        final RtpEndpointSession rtpSession = new RtpEndpointSession(
+                "mistral-bargein-noise-call", vertx, 18020, "127.0.0.1", 18022, 8, payload -> {}
+        );
+        rtpSession.start().get(5, TimeUnit.SECONDS);
+
+        final CallSession callSession = new CallSession(
+                "mistral-bargein-noise-call",
+                "sip:caller@test",
+                "sip:agent@test",
+                "local-tag",
+                8,
+                rtpSession,
+                portPool,
+                new VoiceActivityDetector(350.0, 600, 20)
+        );
+
+        final MistralVoicePipeline pipeline = new MistralVoicePipeline(
+                vertx,
+                config,
+                null,
+                sessionLogger.openSession(callSession.getCallId())
+        );
+        callSession.setAiSession(pipeline);
+
+        try {
+            pipeline.start(callSession);
+            assertTrue(greetingSynthesizedLatch.await(5, TimeUnit.SECONDS));
+
+            // Simulate barge-in caused by noise where STT returns punctuation only
+            pipeline.onBargeIn();
+            final byte[] dummyG711 = new byte[160];
+            final short[] noiseFrame = new short[160];
+            java.util.Arrays.fill(noiseFrame, (short) 2000);
+
+            pipeline.onCallerAudio(dummyG711, noiseFrame, VadState.SPEECH_STARTED);
+            for (int i = 0; i < 13; i++) {
+                pipeline.onCallerAudio(dummyG711, noiseFrame, VadState.SPEECH_ACTIVE);
+            }
+            pipeline.onCallerAudio(dummyG711, noiseFrame, VadState.SPEECH_ENDED);
+
+            assertTrue(bargeInPromptSynthesizedLatch.await(5, TimeUnit.SECONDS),
+                    "Expected barge-in ask-back prompt to be synthesized on empty/punctuation transcript");
+            assertEquals(1L, synthesizedTexts.stream().filter(t -> t.contains(BARGE_IN_PROMPT)).count());
+
+            // A second consecutive noise barge-in must not loop the ask-back prompt endlessly
+            pipeline.onBargeIn();
+            pipeline.onCallerAudio(dummyG711, noiseFrame, VadState.SPEECH_STARTED);
+            pipeline.onCallerAudio(dummyG711, noiseFrame, VadState.SPEECH_ENDED);
+            Thread.sleep(150);
+            assertEquals(1L, synthesizedTexts.stream().filter(t -> t.contains(BARGE_IN_PROMPT)).count());
+        } finally {
+            callSession.close();
+            sessionLogger.shutdown();
+        }
+
+        final List<Path> logFiles;
+        try (var stream = Files.list(sessionLogDir)) {
+            logFiles = stream.toList();
+        }
+        assertEquals(1, logFiles.size());
+        final String logContent = Files.readString(logFiles.get(0), StandardCharsets.UTF_8);
+        assertTrue(logContent.contains("\"event\":\"barge_in\""));
+        assertTrue(logContent.contains("\"event\":\"barge_in_prompt\""));
+    }
+
+    @Test
+    void testBargeInShortNoiseBelowMinSpeechAsksCallerBack() throws Exception {
+        final VoiceGatewayConfig config = createTestConfig(serverPort);
+        final RtpPortPool portPool = new RtpPortPool();
+        final RtpEndpointSession rtpSession = new RtpEndpointSession(
+                "mistral-bargein-short-call", vertx, 18030, "127.0.0.1", 18032, 8, payload -> {}
+        );
+        rtpSession.start().get(5, TimeUnit.SECONDS);
+
+        final CallSession callSession = new CallSession(
+                "mistral-bargein-short-call",
+                "sip:caller@test",
+                "sip:agent@test",
+                "local-tag",
+                8,
+                rtpSession,
+                portPool,
+                new VoiceActivityDetector(350.0, 600, 20)
+        );
+
+        final MistralVoicePipeline pipeline = new MistralVoicePipeline(vertx, config);
+        callSession.setAiSession(pipeline);
+
+        try {
+            pipeline.start(callSession);
+            assertTrue(greetingSynthesizedLatch.await(5, TimeUnit.SECONDS));
+
+            // Simulate barge-in followed by only 4 frames (80ms < 240ms minSpeechMs)
+            pipeline.onBargeIn();
+            final byte[] dummyG711 = new byte[160];
+            final short[] noiseFrame = new short[160];
+            java.util.Arrays.fill(noiseFrame, (short) 2000);
+
+            pipeline.onCallerAudio(dummyG711, noiseFrame, VadState.SPEECH_STARTED);
+            pipeline.onCallerAudio(dummyG711, noiseFrame, VadState.SPEECH_ACTIVE);
+            pipeline.onCallerAudio(dummyG711, noiseFrame, VadState.SPEECH_ACTIVE);
+            pipeline.onCallerAudio(dummyG711, noiseFrame, VadState.SPEECH_ENDED);
+
+            assertTrue(bargeInPromptSynthesizedLatch.await(5, TimeUnit.SECONDS),
+                    "Expected immediate barge-in ask-back prompt when speech is below minSpeechMs");
+            assertTrue(synthesizedTexts.stream().anyMatch(t -> t.contains(BARGE_IN_PROMPT)));
         } finally {
             callSession.close();
         }
@@ -259,10 +383,12 @@ class MistralVoicePipelineTest {
                     }
                     case "input_audio.append" -> sttAudioChunksReceived.incrementAndGet();
                     case "input_audio.end" -> {
-                        ws.writeTextMessage("""
-                                {"type":"transcription.text.delta","text":"Wo befinden "}""");
-                        ws.writeTextMessage("""
-                                {"type":"transcription.done","text":"Wo befinden Sie sich?"}""");
+                        final String transcript = mockSttTranscript.get();
+                        if (transcript != null && !transcript.isBlank()) {
+                            ws.writeTextMessage("{\"type\":\"transcription.text.delta\",\"text\":\"" + transcript + "\"}");
+                        }
+                        ws.writeTextMessage("{\"type\":\"transcription.done\",\"text\":\""
+                                + (transcript != null ? transcript : "") + "\"}");
                     }
                     default -> {}
                 }
@@ -302,6 +428,8 @@ class MistralVoicePipelineTest {
                             greetingSynthesizedLatch.countDown();
                         } else if (spoken.contains("Gerne helfe ich Ihnen weiter.")) {
                             replySynthesizedLatch.countDown();
+                        } else if (spoken.contains(BARGE_IN_PROMPT)) {
+                            bargeInPromptSynthesizedLatch.countDown();
                         }
                     }
                     default -> {}
@@ -404,6 +532,7 @@ class MistralVoicePipelineTest {
             @Override public Optional<String> systemPrompt() { return Optional.empty(); }
             @Override public Optional<String> additionalPrompt() { return Optional.of(STATIC_CONTEXT); }
             @Override public String greetingMessage() { return "Guten Tag! Wie kann ich Ihnen helfen?"; }
+            @Override public String bargeInPromptMessage() { return BARGE_IN_PROMPT; }
             @Override public String language() { return "de"; }
             @Override public int maxHistoryTurns() { return 10; }
             @Override public int minSpeechMs() { return 240; }

@@ -53,6 +53,12 @@ public interface VoiceGatewayConfig {
 
         @WithDefault("600")
         int vadSilenceMs();
+
+        @WithDefault("1200.0")
+        double bargeInRmsThreshold();
+
+        @WithDefault("300")
+        int bargeInMinSpeechMs();
     }
 
     interface AiConfig {
@@ -67,6 +73,9 @@ public interface VoiceGatewayConfig {
 
         @WithDefault("Guten Tag! Wie kann ich Ihnen helfen?")
         String greetingMessage();
+
+        @WithDefault("Entschuldigung, wollten Sie etwas sagen?")
+        String bargeInPromptMessage();
 
         @WithDefault("de")
         String language();

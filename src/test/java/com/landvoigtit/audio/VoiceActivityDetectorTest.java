@@ -57,4 +57,52 @@ public class VoiceActivityDetectorTest {
         // Silence frame 4: Transitions back to SILENCE
         assertEquals(VoiceActivityDetector.VadState.SILENCE, vad.processFrame(silence));
     }
+
+    @Test
+    void testBargeInIgnoresLowRmsAndShortSpikes() {
+        final VoiceActivityDetector vad = new VoiceActivityDetector(350.0, 600, 20, 1200.0, 300);
+
+        final short[] silence = new short[160];
+        final short[] lowEcho = new short[160];
+        final short[] loudNoise = new short[160];
+        java.util.Arrays.fill(lowEcho, (short) 700);
+        java.util.Arrays.fill(loudNoise, (short) 3000);
+
+        // Echo above normal VAD (350) but below barge-in threshold (1200) must stay IDLE
+        for (int i = 0; i < 20; i++) {
+            assertEquals(VoiceActivityDetector.BargeInStatus.IDLE, vad.processBargeInFrame(lowEcho));
+        }
+
+        // Short loud spike (5 frames = 100ms < 300ms) followed by 2 silence frames must reset without confirming
+        for (int i = 0; i < 5; i++) {
+            assertEquals(VoiceActivityDetector.BargeInStatus.CANDIDATE, vad.processBargeInFrame(loudNoise));
+        }
+        assertEquals(VoiceActivityDetector.BargeInStatus.CANDIDATE, vad.processBargeInFrame(silence));
+        assertEquals(VoiceActivityDetector.BargeInStatus.IDLE, vad.processBargeInFrame(silence));
+        assertEquals(VoiceActivityDetector.VadState.SILENCE, vad.getCurrentState());
+    }
+
+    @Test
+    void testBargeInConfirmsSustainedSpeechWithSingleFrameGap() {
+        // 300ms at 20ms ptime = 15 speech frames required
+        final VoiceActivityDetector vad = new VoiceActivityDetector(350.0, 600, 20, 1200.0, 300);
+
+        final short[] dip = new short[160];
+        final short[] loudSpeech = new short[160];
+        java.util.Arrays.fill(dip, (short) 400);
+        java.util.Arrays.fill(loudSpeech, (short) 2500);
+
+        for (int i = 0; i < 6; i++) {
+            assertEquals(VoiceActivityDetector.BargeInStatus.CANDIDATE, vad.processBargeInFrame(loudSpeech));
+        }
+        // Single 20ms consonant dip must not reset the candidate window
+        assertEquals(VoiceActivityDetector.BargeInStatus.CANDIDATE, vad.processBargeInFrame(dip));
+
+        for (int i = 0; i < 8; i++) {
+            assertEquals(VoiceActivityDetector.BargeInStatus.CANDIDATE, vad.processBargeInFrame(loudSpeech));
+        }
+        // 15th loud speech frame confirms barge-in and switches VAD to SPEECH_ACTIVE
+        assertEquals(VoiceActivityDetector.BargeInStatus.CONFIRMED, vad.processBargeInFrame(loudSpeech));
+        assertEquals(VoiceActivityDetector.VadState.SPEECH_ACTIVE, vad.getCurrentState());
+    }
 }

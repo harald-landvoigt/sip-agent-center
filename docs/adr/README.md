@@ -12,12 +12,13 @@ ADRs capture *why* significant architectural and technical decisions were made, 
 |---|---|---|---|
 | [ADR-0001](0001-record-architecture-decisions.md) | Record Architecture Decisions | Accepted | 2026-11-26 |
 | [ADR-0002](0002-native-sip-rtp-in-quarkus-without-pbx.md) | Terminate SIP and RTP Natively in Quarkus Without an External PBX | Accepted | 2026-11-26 |
-| [ADR-0003](0003-driftless-20ms-rtp-pacing.md) | Use Dedicated Driftless 20ms RTP Pacing with Comfort Silence and Instant Barge-In Flush | Accepted | 2026-11-26 |
-| [ADR-0004](0004-vad-gated-cascaded-mistral-pipeline.md) | Support Pluggable AI Voice Pipelines with a VAD-Gated Cascaded Mistral Default | Accepted (amended by [ADR-0008](0008-eu-centric-ai-pipelines-remove-openai.md)) | 2026-11-26 |
+| [ADR-0003](0003-driftless-20ms-rtp-pacing.md) | Use Dedicated Driftless 20ms RTP Pacing with Comfort Silence and Instant Barge-In Flush | Accepted (amended by [ADR-0009](0009-noise-resilient-barge-in-and-ask-back-recovery.md)) | 2026-11-26 |
+| [ADR-0004](0004-vad-gated-cascaded-mistral-pipeline.md) | Support Pluggable AI Voice Pipelines with a VAD-Gated Cascaded Mistral Default | Accepted (amended by [ADR-0008](0008-eu-centric-ai-pipelines-remove-openai.md), [ADR-0009](0009-noise-resilient-barge-in-and-ask-back-recovery.md)) | 2026-11-26 |
 | [ADR-0005](0005-static-prompt-seam-for-future-rag.md) | Isolate Static Prompt Composition as the Seam for Future RAG Integration | Accepted | 2026-11-26 |
 | [ADR-0006](0006-mistral-realtime-tts-wire-protocol-and-ws-framing.md) | Mistral Realtime TTS Wire Protocol (`pcm_f32le`) and Large WebSocket Framing | Accepted | 2026-11-29 |
 | [ADR-0007](0007-on-demand-markdown-section-retrieval.md) | On-Demand Per-Turn Markdown Section Retrieval from External Filesystem | Accepted | 2026-11-30 |
 | [ADR-0008](0008-eu-centric-ai-pipelines-remove-openai.md) | Focus on EU-Centric AI Providers and Remove OpenAI Realtime Pipeline | Accepted | 2026-12-07 |
+| [ADR-0009](0009-noise-resilient-barge-in-and-ask-back-recovery.md) | Noise-Resilient Barge-In Detection with Candidate Frame Replay and Ask-Back Recovery | Accepted | 2026-12-12 |
 
 ---
 

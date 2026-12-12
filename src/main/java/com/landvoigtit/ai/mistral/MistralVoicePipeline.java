@@ -21,6 +21,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
@@ -35,6 +36,7 @@ public final class MistralVoicePipeline implements AiVoiceSession {
     private static final int FRAME_SAMPLES_8K = 160;
     private static final int MAX_WS_FRAME_SIZE_BYTES = 4 * 1024 * 1024;
     private static final int MAX_WS_MESSAGE_SIZE_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_CONSECUTIVE_BARGE_IN_PROMPTS = 1;
 
     private final Vertx vertx;
     private final VoiceGatewayConfig config;
@@ -42,12 +44,15 @@ public final class MistralVoicePipeline implements AiVoiceSession {
     private final ConversationSessionLogger.SessionLogHandle sessionLog;
     private final Deque<ChatMessage> conversationHistory = new ArrayDeque<>();
     private final AtomicLong turnCounter = new AtomicLong(0L);
+    private final AtomicInteger consecutiveBargeInPrompts = new AtomicInteger(0);
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     private final short[] batchBuffer8k = new short[BATCH_FRAMES_100MS * FRAME_SAMPLES_8K];
     private int batchSampleCount;
     private int speechFrameCount;
-    private boolean recording;
+    private volatile boolean recording;
+    private volatile boolean bargeInPending;
+    private boolean currentUtteranceFromBargeIn;
 
     private CallSession callSession;
     private String systemPrompt;
@@ -145,6 +150,7 @@ public final class MistralVoicePipeline implements AiVoiceSession {
             return;
         }
         final long cancelledTurnId = turnCounter.getAndIncrement();
+        bargeInPending = true;
         cancelActiveLlmStream();
         if (ttsSession != null) {
             ttsSession.resetForBargeIn();
@@ -201,6 +207,8 @@ public final class MistralVoicePipeline implements AiVoiceSession {
     private void onSpeechStarted(final short[] pcm16Frame) {
         closeQuietly(activeSttSession);
         activeSttSession = takeOrCreateSttSession();
+        currentUtteranceFromBargeIn = bargeInPending;
+        bargeInPending = false;
         recording = true;
         speechFrameCount = 0;
         batchSampleCount = 0;
@@ -219,6 +227,8 @@ public final class MistralVoicePipeline implements AiVoiceSession {
             return;
         }
         recording = false;
+        final boolean fromBargeIn = currentUtteranceFromBargeIn;
+        currentUtteranceFromBargeIn = false;
         bufferSpeechFrame(pcm16Frame);
         flushBatchToActiveStt();
 
@@ -229,11 +239,15 @@ public final class MistralVoicePipeline implements AiVoiceSession {
         final int spokenMs = speechFrameCount * config.rtp().ptimeMs();
         if (finishedStt == null || spokenMs < config.ai().minSpeechMs()) {
             closeQuietly(finishedStt);
+            if (fromBargeIn) {
+                playBargeInPrompt(turnCounter.get(), "speech_too_short");
+            }
             return;
         }
 
         final long turnId = turnCounter.incrementAndGet();
-        finishedStt.finishAndTranscribe().thenAccept(transcript -> onTranscriptReady(turnId, transcript));
+        finishedStt.finishAndTranscribe()
+                .whenComplete((transcript, error) -> onTranscriptReady(turnId, transcript, error, fromBargeIn));
     }
 
     private void bufferSpeechFrame(final short[] pcm16Frame) {
@@ -272,18 +286,59 @@ public final class MistralVoicePipeline implements AiVoiceSession {
         stt.appendAudio16k(pcm16k);
     }
 
-    private void onTranscriptReady(final long turnId, final String transcript) {
-        if (!isCurrentTurn(turnId) || transcript == null || transcript.isBlank()) {
+    private void onTranscriptReady(
+            final long turnId,
+            final String transcript,
+            final Throwable error,
+            final boolean fromBargeIn) {
+        if (!isCurrentTurn(turnId)) {
             return;
         }
+        if (error != null || !hasSpokenContent(transcript)) {
+            if (fromBargeIn) {
+                final String reason = (error != null) ? "stt_error" : "no_spoken_content";
+                playBargeInPrompt(turnId, reason);
+            }
+            return;
+        }
+        consecutiveBargeInPrompts.set(0);
         final String cleanTranscript = transcript.trim();
         LOG.infof("[%s] Caller transcript (turn %d): %s", callSession.getCallId(), turnId, cleanTranscript);
         sessionLog.logCallerTranscript(turnId, cleanTranscript);
 
         final long retrievalStartNanos = System.nanoTime();
         knowledgeRetriever.retrieve(cleanTranscript).whenComplete(
-                (sections, error) -> onKnowledgeRetrieved(turnId, cleanTranscript, sections, error, retrievalStartNanos)
+                (sections, retrievalError) ->
+                        onKnowledgeRetrieved(turnId, cleanTranscript, sections, retrievalError, retrievalStartNanos)
         );
+    }
+
+    private void playBargeInPrompt(final long expectedTurnId, final String reason) {
+        if (!isCurrentTurn(expectedTurnId) || recording || ttsSession == null) {
+            return;
+        }
+        final String prompt = config.ai().bargeInPromptMessage();
+        if (prompt == null || prompt.isBlank()) {
+            return;
+        }
+        if (consecutiveBargeInPrompts.incrementAndGet() > MAX_CONSECUTIVE_BARGE_IN_PROMPTS) {
+            LOG.infof("[%s] Suppressing repeated barge-in ask-back prompt (reason=%s)",
+                    callSession.getCallId(), reason);
+            return;
+        }
+        final String trimmed = prompt.trim();
+        LOG.infof("[%s] Barge-in produced no valid speech (%s); asking caller back: %s",
+                callSession.getCallId(), reason, trimmed);
+        sessionLog.logBargeInPrompt(trimmed);
+        ttsSession.appendText(trimmed);
+        ttsSession.flushTurn();
+    }
+
+    static boolean hasSpokenContent(final String transcript) {
+        if (transcript == null || transcript.isBlank()) {
+            return false;
+        }
+        return transcript.codePoints().anyMatch(Character::isLetterOrDigit);
     }
 
     private void onKnowledgeRetrieved(
