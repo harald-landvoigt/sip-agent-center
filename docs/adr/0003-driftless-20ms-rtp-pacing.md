@@ -1,6 +1,6 @@
 # ADR-0003: Use Dedicated Driftless 20ms RTP Pacing with Comfort Silence and Instant Barge-In Flush
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by [ADR-0009](0009-noise-resilient-barge-in-and-ask-back-recovery.md))
 - **Date:** 2026-11-26
 
 ## Context and Problem Statement

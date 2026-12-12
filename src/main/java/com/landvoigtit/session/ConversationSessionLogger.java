@@ -124,6 +124,8 @@ public class ConversationSessionLogger {
 
         void logBargeIn(long cancelledTurnId);
 
+        default void logBargeInPrompt(final String promptText) {}
+
         void logCallEnded(long durationMs);
 
         static SessionLogHandle noop() {
@@ -238,6 +240,13 @@ public class ConversationSessionLogger {
         public void logBargeIn(final long cancelledTurnId) {
             final ObjectNode event = baseEvent("barge_in");
             event.put("cancelledTurnId", cancelledTurnId);
+            submitAsync(event);
+        }
+
+        @Override
+        public void logBargeInPrompt(final String promptText) {
+            final ObjectNode event = baseEvent("barge_in_prompt");
+            event.put("text", promptText);
             submitAsync(event);
         }
 

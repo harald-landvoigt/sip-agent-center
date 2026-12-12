@@ -86,8 +86,12 @@ When `voice.session-log.enabled=true`, `ConversationSessionLogger` writes one `<
 {"timestamp":"2026-11-30T11:05:05.410Z","callId":"call-123","event":"caller_transcript","turnId":1,"text":"Wann sind die Oeffnungszeiten vom Kundenservice?"}
 {"timestamp":"2026-11-30T11:05:05.412Z","callId":"call-123","event":"rag_retrieval","turnId":1,"query":"Wann sind die Oeffnungszeiten vom Kundenservice?","elapsedMs":2,"superseded":false,"matchCount":1,"sections":[{"sourceFile":"oeffnungszeiten.md","headingPath":"Oeffnungszeiten > Kundenservice","score":7.5,"chars":118}]}
 {"timestamp":"2026-11-30T11:05:05.824Z","callId":"call-123","event":"assistant_reply","turnId":1,"elapsedMs":412,"text":"..."}
+{"timestamp":"2026-11-30T11:05:08.200Z","callId":"call-123","event":"barge_in","cancelledTurnId":1}
+{"timestamp":"2026-11-30T11:05:09.050Z","callId":"call-123","event":"barge_in_prompt","text":"Entschuldigung, wollten Sie etwas sagen?"}
 {"timestamp":"2026-11-30T11:05:12.000Z","callId":"call-123","event":"call_ended","durationMs":10877}
 ```
+
+> **Note:** `barge_in_prompt` is only emitted when a barge-in produces no valid caller speech (noise below `min-speech-ms`, blank/punctuation-only STT output, or STT error) and `voice.ai.barge-in-prompt-message` is non-blank.
 
 ---
 

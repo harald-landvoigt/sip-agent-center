@@ -17,13 +17,16 @@ Default values live in [`src/main/resources/application.properties`](../src/main
 | `voice.rtp.port-max` | `VOICE_RTP_PORT_MAX` | `10200` | End of dynamic RTP UDP port allocation range |
 | `voice.rtp.ptime-ms` | `VOICE_RTP_PTIME_MS` | `20` | Audio packetization interval in milliseconds |
 | `voice.audio.preferred-codec` | `VOICE_AUDIO_PREFERRED_CODEC` | `PCMA` | Preferred G.711 codec (`PCMA` or `PCMU`) |
-| `voice.audio.vad-rms-threshold` | `VOICE_AUDIO_VAD_RMS_THRESHOLD` | `350.0` | RMS amplitude threshold to detect human speech |
+| `voice.audio.vad-rms-threshold` | `VOICE_AUDIO_VAD_RMS_THRESHOLD` | `350.0` | RMS amplitude threshold to detect human speech while idle |
 | `voice.audio.vad-silence-ms` | `VOICE_AUDIO_VAD_SILENCE_MS` | `600` | Silence duration in ms before declaring speech ended |
+| `voice.audio.barge-in-rms-threshold` | `VOICE_AUDIO_BARGE_IN_RMS_THRESHOLD` | `1200.0` | Higher RMS amplitude threshold required to interrupt AI playback (barge-in) |
+| `voice.audio.barge-in-min-speech-ms` | `VOICE_AUDIO_BARGE_IN_MIN_SPEECH_MS` | `300` | Minimum sustained speech duration (ms) above `barge-in-rms-threshold` to trigger barge-in |
 | `voice.ai.provider` | `VOICE_AI_PROVIDER` | `mistral` (`echo` in `%test`) | AI backend: `mistral` or `echo` |
 | `voice.ai.api-key` | `VOICE_AI_API_KEY` | `""` | Optional fallback API key (used by Mistral if `voice.ai.mistral.api-key` is unset) |
 | `voice.ai.system-prompt` | `VOICE_AI_SYSTEM_PROMPT` | *(built-in German/EN prompt)* | Persona instructions for the AI assistant |
 | `voice.ai.additional-prompt` | `VOICE_AI_ADDITIONAL_PROMPT` | *(built-in static German context)* | Static additional prompt context appended to the system prompt |
 | `voice.ai.greeting-message` | `VOICE_AI_GREETING_MESSAGE` | `Guten Tag! Wie kann ich Ihnen helfen?` | Initial TTS greeting spoken on call pickup |
+| `voice.ai.barge-in-prompt-message` | `VOICE_AI_BARGE_IN_PROMPT_MESSAGE` | `Entschuldigung, wollten Sie etwas sagen?` | Ask-back TTS prompt spoken when a barge-in produces no valid caller speech (blank disables) |
 | `voice.ai.language` | `VOICE_AI_LANGUAGE` | `de` | ISO-639-1 language hint for speech recognition |
 | `voice.ai.max-history-turns` | `VOICE_AI_MAX_HISTORY_TURNS` | `10` | Maximum user/assistant turn pairs kept in per-call history |
 | `voice.ai.min-speech-ms` | `VOICE_AI_MIN_SPEECH_MS` | `240` | Minimum caller speech duration (ms) before triggering LLM |
@@ -87,6 +90,7 @@ By default, the gateway runs with German telephony settings (`language=de`, `voi
 VOICE_AI_LANGUAGE=en
 VOICE_AI_MISTRAL_VOICE_ID=<your-mistral-voice-id>
 VOICE_AI_GREETING_MESSAGE="Hello! How can I help you today?"
+VOICE_AI_BARGE_IN_PROMPT_MESSAGE="Sorry, did you want to say something?"
 VOICE_AI_SYSTEM_PROMPT="You are a friendly, concise telephone voice assistant. Reply in plain spoken sentences without Markdown, bullet lists, or emojis."
 ```
 

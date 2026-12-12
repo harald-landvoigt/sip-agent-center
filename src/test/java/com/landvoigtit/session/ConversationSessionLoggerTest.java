@@ -45,6 +45,7 @@ class ConversationSessionLoggerTest {
         );
         handle.logAssistantReply(1L, "Montag bis Donnerstag ab acht Uhr.", 420L);
         handle.logBargeIn(2L);
+        handle.logBargeInPrompt("Entschuldigung, wollten Sie etwas sagen?");
         handle.logCallEnded(5000L);
         logger.shutdown();
 
@@ -56,7 +57,10 @@ class ConversationSessionLoggerTest {
         assertTrue(files.get(0).getFileName().toString().endsWith("_call-42_192.168.1.38.jsonl"));
 
         final List<String> lines = Files.readAllLines(files.get(0), StandardCharsets.UTF_8);
-        assertEquals(7, lines.size());
+        assertEquals(8, lines.size());
+        final JsonNode bargeInPromptEvent = MAPPER.readTree(lines.get(6));
+        assertEquals("barge_in_prompt", bargeInPromptEvent.path("event").asString());
+        assertEquals("Entschuldigung, wollten Sie etwas sagen?", bargeInPromptEvent.path("text").asString());
 
         final JsonNode ragEvent = MAPPER.readTree(lines.get(3));
         assertEquals("rag_retrieval", ragEvent.path("event").asString());
