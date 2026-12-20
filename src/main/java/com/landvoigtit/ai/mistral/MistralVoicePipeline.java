@@ -46,6 +46,7 @@ public final class MistralVoicePipeline implements AiVoiceSession {
     private final AtomicLong turnCounter = new AtomicLong(0L);
     private final AtomicInteger consecutiveBargeInPrompts = new AtomicInteger(0);
     private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final Object turnLock = new Object();
 
     private final short[] batchBuffer8k = new short[BATCH_FRAMES_100MS * FRAME_SAMPLES_8K];
     private int batchSampleCount;
@@ -111,7 +112,8 @@ public final class MistralVoicePipeline implements AiVoiceSession {
                 mistralCfg,
                 apiKey,
                 this::onSynthesizedAudio,
-                this::onTtsTurnDone
+                this::onTtsTurnDone,
+                this::onTtsError
         );
 
         prewarmStandbyStt();
@@ -149,9 +151,15 @@ public final class MistralVoicePipeline implements AiVoiceSession {
         if (closed.get() || callSession == null) {
             return;
         }
-        final long cancelledTurnId = turnCounter.getAndIncrement();
-        bargeInPending = true;
-        cancelActiveLlmStream();
+        final long cancelledTurnId;
+        final MistralChatStreamClient.ActiveStream streamToCancel;
+        synchronized (turnLock) {
+            cancelledTurnId = turnCounter.getAndIncrement();
+            bargeInPending = true;
+            streamToCancel = activeLlmStream;
+            activeLlmStream = null;
+        }
+        cancelStreamQuietly(streamToCancel);
         if (ttsSession != null) {
             ttsSession.resetForBargeIn();
         }
@@ -200,8 +208,14 @@ public final class MistralVoicePipeline implements AiVoiceSession {
         LOG.infof("[%s] Playing initial Mistral TTS greeting: %s", callSession.getCallId(), trimmed);
         sessionLog.logGreeting(trimmed);
         appendHistory(ChatMessage.assistant(trimmed));
-        ttsSession.appendText(trimmed);
-        ttsSession.flushTurn();
+        synchronized (turnLock) {
+            if (closed.get() || !callSession.isActive() || ttsSession == null) {
+                return;
+            }
+            callSession.setAiSpeaking(true);
+            ttsSession.appendText(trimmed);
+            ttsSession.flushTurn();
+        }
     }
 
     private void onSpeechStarted(final short[] pcm16Frame) {
@@ -245,9 +259,28 @@ public final class MistralVoicePipeline implements AiVoiceSession {
             return;
         }
 
-        final long turnId = turnCounter.incrementAndGet();
+        final long turnId;
+        final MistralChatStreamClient.ActiveStream supersededStream;
+        final boolean hadActiveTts;
+        synchronized (turnLock) {
+            turnId = turnCounter.incrementAndGet();
+            supersededStream = activeLlmStream;
+            activeLlmStream = null;
+            hadActiveTts = ttsSession != null && ttsSession.hasActiveTurn();
+            if (supersededStream != null || hadActiveTts) {
+                callSession.setAiSpeaking(false);
+            }
+        }
+        cancelStreamQuietly(supersededStream);
+        if (hadActiveTts) {
+            if (callSession.getRtpSession() != null) {
+                callSession.getRtpSession().flushOutboundAudio();
+            }
+            ttsSession.abortInflightTurn();
+        }
+        final boolean interruptedResponse = fromBargeIn || supersededStream != null || hadActiveTts;
         finishedStt.finishAndTranscribe()
-                .whenComplete((transcript, error) -> onTranscriptReady(turnId, transcript, error, fromBargeIn));
+                .whenComplete((transcript, error) -> onTranscriptReady(turnId, transcript, error, interruptedResponse));
     }
 
     private void bufferSpeechFrame(final short[] pcm16Frame) {
@@ -294,6 +327,9 @@ public final class MistralVoicePipeline implements AiVoiceSession {
         if (!isCurrentTurn(turnId)) {
             return;
         }
+        if (error != null) {
+            sessionLog.logPipelineError(turnId, "stt_error", formatErrorDetail(error));
+        }
         if (error != null || !hasSpokenContent(transcript)) {
             if (fromBargeIn) {
                 final String reason = (error != null) ? "stt_error" : "no_spoken_content";
@@ -327,11 +363,17 @@ public final class MistralVoicePipeline implements AiVoiceSession {
             return;
         }
         final String trimmed = prompt.trim();
-        LOG.infof("[%s] Barge-in produced no valid speech (%s); asking caller back: %s",
-                callSession.getCallId(), reason, trimmed);
-        sessionLog.logBargeInPrompt(trimmed);
-        ttsSession.appendText(trimmed);
-        ttsSession.flushTurn();
+        synchronized (turnLock) {
+            if (!isCurrentTurn(expectedTurnId) || recording || ttsSession == null) {
+                return;
+            }
+            LOG.infof("[%s] Barge-in produced no valid speech (%s); asking caller back: %s",
+                    callSession.getCallId(), reason, trimmed);
+            sessionLog.logBargeInPrompt(trimmed);
+            callSession.setAiSpeaking(true);
+            ttsSession.appendText(trimmed);
+            ttsSession.flushTurn();
+        }
     }
 
     static boolean hasSpokenContent(final String transcript) {
@@ -351,15 +393,76 @@ public final class MistralVoicePipeline implements AiVoiceSession {
         final List<MarkdownSection> safeSections = (error == null && sections != null) ? sections : List.of();
         final String errorMessage = (error != null) ? error.getMessage() : null;
 
-        if (!isCurrentTurn(turnId)) {
-            sessionLog.logRagRetrieval(turnId, cleanTranscript, safeSections, elapsedMs, true, errorMessage);
-            if (callSession != null) {
-                LOG.infof("[%s] RAG turn %d discarded after %d ms (superseded by barge-in/hangup)",
-                        callSession.getCallId(), turnId, elapsedMs);
+        final MistralChatStreamClient.ActiveStream previousStream;
+        synchronized (turnLock) {
+            if (!isCurrentTurn(turnId)) {
+                logSupersededRag(turnId, cleanTranscript, safeSections, elapsedMs, errorMessage);
+                return;
             }
-            return;
+            previousStream = activeLlmStream;
+            activeLlmStream = null;
+            callSession.setAiSpeaking(true);
         }
+        cancelStreamQuietly(previousStream);
+        logRagOutcome(turnId, cleanTranscript, safeSections, elapsedMs, error, errorMessage);
+        sessionLog.logRagRetrieval(turnId, cleanTranscript, safeSections, elapsedMs, false, errorMessage);
 
+        final List<ChatMessage> requestMessages = buildChatRequestMessages(cleanTranscript, safeSections);
+        appendHistory(ChatMessage.user(cleanTranscript));
+        startLlmStream(turnId, requestMessages);
+    }
+
+    private void logSupersededRag(
+            final long turnId,
+            final String cleanTranscript,
+            final List<MarkdownSection> safeSections,
+            final long elapsedMs,
+            final String errorMessage) {
+        sessionLog.logRagRetrieval(turnId, cleanTranscript, safeSections, elapsedMs, true, errorMessage);
+        if (callSession != null) {
+            LOG.infof("[%s] RAG turn %d discarded after %d ms (superseded by barge-in/hangup)",
+                    callSession.getCallId(), turnId, elapsedMs);
+        }
+    }
+
+    private void startLlmStream(final long turnId, final List<ChatMessage> requestMessages) {
+        final long llmStartNanos = System.nanoTime();
+        final AtomicBoolean streamFinished = new AtomicBoolean(false);
+        final MistralChatStreamClient.ActiveStream stream = chatClient.streamCompletion(
+                requestMessages,
+                token -> onLlmTokenDelta(turnId, token),
+                fullReply -> {
+                    streamFinished.set(true);
+                    onLlmComplete(turnId, fullReply, llmStartNanos);
+                },
+                ex -> {
+                    streamFinished.set(true);
+                    onLlmError(turnId, ex);
+                }
+        );
+        final boolean superseded;
+        synchronized (turnLock) {
+            if (!isCurrentTurn(turnId)) {
+                superseded = true;
+            } else {
+                if (!streamFinished.get()) {
+                    activeLlmStream = stream;
+                }
+                superseded = false;
+            }
+        }
+        if (superseded) {
+            stream.cancel();
+        }
+    }
+
+    private void logRagOutcome(
+            final long turnId,
+            final String cleanTranscript,
+            final List<MarkdownSection> safeSections,
+            final long elapsedMs,
+            final Throwable error,
+            final String errorMessage) {
         if (error != null) {
             LOG.warnf("[%s] Markdown knowledge retrieval failed for turn %d (%d ms), continuing without extra context: %s",
                     callSession.getCallId(), turnId, elapsedMs, errorMessage);
@@ -372,43 +475,62 @@ public final class MistralVoicePipeline implements AiVoiceSession {
             LOG.infof("[%s] RAG turn %d matched 0 sections in %d ms (query='%s')",
                     callSession.getCallId(), turnId, elapsedMs, cleanTranscript);
         }
-
-        sessionLog.logRagRetrieval(turnId, cleanTranscript, safeSections, elapsedMs, false, errorMessage);
-
-        final List<ChatMessage> requestMessages = buildChatRequestMessages(cleanTranscript, safeSections);
-        appendHistory(ChatMessage.user(cleanTranscript));
-
-        final long llmStartNanos = System.nanoTime();
-        cancelActiveLlmStream();
-        activeLlmStream = chatClient.streamCompletion(
-                requestMessages,
-                token -> onLlmTokenDelta(turnId, token),
-                fullReply -> onLlmComplete(turnId, fullReply, llmStartNanos),
-                ex -> LOG.warnf("[%s] Mistral chat stream failed: %s", callSession.getCallId(), ex.getMessage())
-        );
     }
 
     private void onLlmTokenDelta(final long turnId, final String tokenDelta) {
-        if (!isCurrentTurn(turnId) || ttsSession == null) {
-            return;
+        synchronized (turnLock) {
+            if (!isCurrentTurn(turnId) || ttsSession == null) {
+                return;
+            }
+            ttsSession.appendText(tokenDelta);
         }
-        ttsSession.appendText(tokenDelta);
     }
 
     private void onLlmComplete(final long turnId, final String fullReply, final long llmStartNanos) {
-        if (!isCurrentTurn(turnId)) {
-            return;
-        }
-        if (fullReply != null && !fullReply.isBlank()) {
-            final long llmElapsedMs = (System.nanoTime() - llmStartNanos) / 1_000_000L;
-            LOG.infof("[%s] Mistral reply (turn %d, %d ms): %s",
-                    callSession.getCallId(), turnId, llmElapsedMs, fullReply);
-            sessionLog.logAssistantReply(turnId, fullReply, llmElapsedMs);
-            appendHistory(ChatMessage.assistant(fullReply));
-            if (ttsSession != null) {
+        final boolean hasReply = fullReply != null && !fullReply.isBlank();
+        synchronized (turnLock) {
+            if (!isCurrentTurn(turnId)) {
+                return;
+            }
+            activeLlmStream = null;
+            if (hasReply && ttsSession != null) {
                 ttsSession.flushTurn();
+            } else if (callSession != null) {
+                callSession.setAiSpeaking(false);
             }
         }
+        if (!hasReply) {
+            if (ttsSession != null) {
+                ttsSession.abortInflightTurn();
+            }
+            return;
+        }
+        final long llmElapsedMs = (System.nanoTime() - llmStartNanos) / 1_000_000L;
+        LOG.infof("[%s] Mistral reply (turn %d, %d ms): %s",
+                callSession.getCallId(), turnId, llmElapsedMs, fullReply);
+        sessionLog.logAssistantReply(turnId, fullReply, llmElapsedMs);
+        appendHistory(ChatMessage.assistant(fullReply));
+    }
+
+    private void onLlmError(final long turnId, final Throwable error) {
+        final MistralChatStreamClient.ActiveStream streamToCancel;
+        synchronized (turnLock) {
+            if (!isCurrentTurn(turnId)) {
+                return;
+            }
+            streamToCancel = activeLlmStream;
+            activeLlmStream = null;
+            if (callSession != null) {
+                callSession.setAiSpeaking(false);
+            }
+        }
+        cancelStreamQuietly(streamToCancel);
+        if (ttsSession != null) {
+            ttsSession.abortInflightTurn();
+        }
+        final String detail = formatErrorDetail(error);
+        LOG.warnf("[%s] Mistral chat stream failed (turn %d): %s", callSession.getCallId(), turnId, detail);
+        sessionLog.logPipelineError(turnId, "llm_stream_error", detail);
     }
 
     private static String formatSectionSummary(final List<MarkdownSection> sections) {
@@ -426,9 +548,21 @@ public final class MistralVoicePipeline implements AiVoiceSession {
     }
 
     private void onTtsTurnDone() {
-        if (callSession != null) {
-            callSession.setAiSpeaking(false);
+        synchronized (turnLock) {
+            if (activeLlmStream != null) {
+                return;
+            }
+            if (callSession != null) {
+                callSession.setAiSpeaking(false);
+            }
         }
+    }
+
+    private void onTtsError(final String stage, final String detail) {
+        if (closed.get()) {
+            return;
+        }
+        sessionLog.logPipelineError(turnCounter.get(), stage, detail);
     }
 
     private List<ChatMessage> buildChatRequestMessages(
@@ -493,11 +627,27 @@ public final class MistralVoicePipeline implements AiVoiceSession {
     }
 
     private void cancelActiveLlmStream() {
-        final MistralChatStreamClient.ActiveStream current = activeLlmStream;
-        activeLlmStream = null;
-        if (current != null) {
-            current.cancel();
+        final MistralChatStreamClient.ActiveStream current;
+        synchronized (turnLock) {
+            current = activeLlmStream;
+            activeLlmStream = null;
         }
+        cancelStreamQuietly(current);
+    }
+
+    private static void cancelStreamQuietly(final MistralChatStreamClient.ActiveStream stream) {
+        if (stream != null) {
+            stream.cancel();
+        }
+    }
+
+    private static String formatErrorDetail(final Throwable error) {
+        if (error == null) {
+            return "unknown error";
+        }
+        return (error.getMessage() != null && !error.getMessage().isBlank())
+                ? error.getMessage()
+                : error.getClass().getSimpleName();
     }
 
     private String resolveApiKey() {

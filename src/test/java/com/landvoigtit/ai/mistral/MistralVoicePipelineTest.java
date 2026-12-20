@@ -31,6 +31,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -52,6 +53,7 @@ class MistralVoicePipelineTest {
     private final AtomicReference<Boolean> ttsUpdateHadForbiddenFields = new AtomicReference<>(false);
     private final AtomicReference<String> capturedSystemPrompt = new AtomicReference<>();
     private final AtomicReference<String> mockSttTranscript = new AtomicReference<>("Wo befinden Sie sich?");
+    private final AtomicReference<Consumer<io.vertx.core.http.HttpServerRequest>> customChatHandler = new AtomicReference<>();
     private final List<String> synthesizedTexts = new CopyOnWriteArrayList<>();
     private final AtomicInteger sttAudioChunksReceived = new AtomicInteger();
 
@@ -66,6 +68,7 @@ class MistralVoicePipelineTest {
         replySynthesizedLatch = new CountDownLatch(1);
         bargeInPromptSynthesizedLatch = new CountDownLatch(1);
         mockSttTranscript.set("Wo befinden Sie sich?");
+        customChatHandler.set(null);
 
         final HttpServerOptions serverOptions = new HttpServerOptions()
                 .setMaxWebSocketFrameSize(4 * 1024 * 1024)
@@ -357,6 +360,186 @@ class MistralVoicePipelineTest {
         assertTrue(logContent.contains("\"event\":\"call_ended\""));
     }
 
+    @Test
+    void testSupersedingSpeechMidLlmStreamDoesNotDeadlockAiSpeaking() throws Exception {
+        final CountDownLatch firstTokenSentLatch = new CountDownLatch(1);
+        final AtomicReference<io.vertx.core.http.HttpServerResponse> stalledResponse = new AtomicReference<>();
+
+        customChatHandler.set(req -> req.bodyHandler(body -> {
+            final io.vertx.core.http.HttpServerResponse resp = req.response()
+                    .setStatusCode(200)
+                    .putHeader("Content-Type", "text/event-stream")
+                    .setChunked(true);
+            stalledResponse.set(resp);
+            resp.write("data: {\"choices\":[{\"delta\":{\"content\":\"Rehwild ist ein \"}}]}\n\n");
+            firstTokenSentLatch.countDown();
+            // Intentionally keep SSE stream open without [DONE] to simulate mid-stream superseding noise
+        }));
+
+        final VoiceGatewayConfig config = createTestConfig(serverPort);
+        final RtpPortPool portPool = new RtpPortPool();
+        final RtpEndpointSession rtpSession = new RtpEndpointSession(
+                "mistral-supersede-race-call", vertx, 18040, "127.0.0.1", 18042, 8, payload -> {}
+        );
+        rtpSession.start().get(5, TimeUnit.SECONDS);
+
+        final CallSession callSession = new CallSession(
+                "mistral-supersede-race-call",
+                "sip:caller@test",
+                "sip:agent@test",
+                "local-tag",
+                8,
+                rtpSession,
+                portPool,
+                new VoiceActivityDetector(350.0, 600, 20)
+        );
+
+        final MistralVoicePipeline pipeline = new MistralVoicePipeline(vertx, config);
+        callSession.setAiSession(pipeline);
+
+        try {
+            pipeline.start(callSession);
+            assertTrue(greetingSynthesizedLatch.await(5, TimeUnit.SECONDS));
+
+            // Turn 1: caller asks a question, LLM starts streaming partial token (without completing yet)
+            final byte[] dummyG711 = new byte[160];
+            final short[] voiceFrame = new short[160];
+            java.util.Arrays.fill(voiceFrame, (short) 2000);
+            sendUtterance(pipeline, dummyG711, voiceFrame, 15);
+
+            assertTrue(firstTokenSentLatch.await(5, TimeUnit.SECONDS), "Expected initial LLM token to be sent");
+            assertTrue(awaitCondition(callSession::isAiSpeaking, 2000),
+                    "CallSession must be marked as AI-speaking as soon as LLM response starts");
+
+            // Simulate a superseding utterance whose STT returns empty noise (reproducing Call #26)
+            mockSttTranscript.set("");
+            sendUtterance(pipeline, dummyG711, voiceFrame, 15);
+
+            // Pipeline must abort the partial TTS turn, ask caller back, and return isAiSpeaking to false
+            assertTrue(bargeInPromptSynthesizedLatch.await(5, TimeUnit.SECONDS),
+                    "Expected ask-back prompt after superseding an active response with empty STT");
+            assertTrue(awaitCondition(() -> !callSession.isAiSpeaking(), 2000),
+                    "isAiSpeaking must not remain stuck true after superseding an active LLM/TTS turn");
+
+            // Complete stalled mock response quietly if still open
+            final io.vertx.core.http.HttpServerResponse resp = stalledResponse.get();
+            if (resp != null && !resp.ended()) {
+                try {
+                    resp.end();
+                } catch (final Exception ignored) {
+                    // Already reset by client cancellation
+                }
+            }
+        } finally {
+            callSession.close();
+        }
+    }
+
+    @Test
+    void testLlmStreamFailureClearsAiSpeakingAndLogsPipelineError(@TempDir final Path sessionLogDir) throws Exception {
+        final AtomicInteger chatAttempts = new AtomicInteger();
+        customChatHandler.set(req -> req.bodyHandler(body -> {
+            if (chatAttempts.incrementAndGet() == 1) {
+                req.response().setStatusCode(503).end("upstream unavailable");
+                return;
+            }
+            final String sse = """
+                    data: {"choices":[{"delta":{"content":"Gerne helfe ich Ihnen weiter."}}]}
+
+                    data: [DONE]
+
+                    """;
+            req.response()
+                    .setStatusCode(200)
+                    .putHeader("Content-Type", "text/event-stream")
+                    .end(sse);
+        }));
+
+        final VoiceGatewayConfig config = createTestConfig(serverPort, false, null, sessionLogDir.toString());
+        final ConversationSessionLogger sessionLogger = new ConversationSessionLogger(config);
+        final RtpPortPool portPool = new RtpPortPool();
+        final RtpEndpointSession rtpSession = new RtpEndpointSession(
+                "mistral-llm-error-call", vertx, 18050, "127.0.0.1", 18052, 8, payload -> {}
+        );
+        rtpSession.start().get(5, TimeUnit.SECONDS);
+
+        final CallSession callSession = new CallSession(
+                "mistral-llm-error-call",
+                "sip:caller@test",
+                "sip:agent@test",
+                "local-tag",
+                8,
+                rtpSession,
+                portPool,
+                new VoiceActivityDetector(350.0, 600, 20)
+        );
+
+        final MistralVoicePipeline pipeline = new MistralVoicePipeline(
+                vertx,
+                config,
+                null,
+                sessionLogger.openSession(callSession.getCallId())
+        );
+        callSession.setAiSession(pipeline);
+
+        try {
+            pipeline.start(callSession);
+            assertTrue(greetingSynthesizedLatch.await(5, TimeUnit.SECONDS));
+            assertTrue(awaitCondition(() -> !callSession.isAiSpeaking(), 2000));
+
+            final byte[] dummyG711 = new byte[160];
+            final short[] voiceFrame = new short[160];
+            java.util.Arrays.fill(voiceFrame, (short) 2000);
+
+            // Turn 1 fails with HTTP 503 — must reset isAiSpeaking to false
+            sendUtterance(pipeline, dummyG711, voiceFrame, 15);
+            assertTrue(awaitCondition(() -> chatAttempts.get() >= 1, 3000));
+            assertTrue(awaitCondition(() -> !callSession.isAiSpeaking(), 3000),
+                    "isAiSpeaking must be cleared when LLM chat stream fails");
+
+            // Turn 2 must work cleanly right after the failure
+            sendUtterance(pipeline, dummyG711, voiceFrame, 15);
+            assertTrue(replySynthesizedLatch.await(5, TimeUnit.SECONDS),
+                    "Follow-up turn should succeed after previous LLM failure");
+        } finally {
+            callSession.close();
+            sessionLogger.shutdown();
+        }
+
+        final List<Path> logFiles;
+        try (var stream = Files.list(sessionLogDir)) {
+            logFiles = stream.toList();
+        }
+        assertEquals(1, logFiles.size());
+        final String logContent = Files.readString(logFiles.get(0), StandardCharsets.UTF_8);
+        assertTrue(logContent.contains("\"event\":\"pipeline_error\""), "Expected pipeline_error event in session log");
+        assertTrue(logContent.contains("\"stage\":\"llm_stream_error\""));
+    }
+
+    private static void sendUtterance(
+            final MistralVoicePipeline pipeline,
+            final byte[] g711Frame,
+            final short[] pcmFrame,
+            final int totalFrames) {
+        pipeline.onCallerAudio(g711Frame, pcmFrame, VadState.SPEECH_STARTED);
+        for (int i = 0; i < totalFrames - 2; i++) {
+            pipeline.onCallerAudio(g711Frame, pcmFrame, VadState.SPEECH_ACTIVE);
+        }
+        pipeline.onCallerAudio(g711Frame, pcmFrame, VadState.SPEECH_ENDED);
+    }
+
+    private static boolean awaitCondition(final java.util.function.BooleanSupplier condition, final long timeoutMs)
+            throws InterruptedException {
+        final long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            if (condition.getAsBoolean()) {
+                return true;
+            }
+            Thread.sleep(20);
+        }
+        return condition.getAsBoolean();
+    }
+
     private void handleWebSocket(final ServerWebSocket ws) {
         if (ws.path().startsWith("/v1/audio/transcriptions/realtime")) {
             handleMockSttSocket(ws);
@@ -452,6 +635,11 @@ class MistralVoicePipelineTest {
     }
 
     private void handleChatRequest(final io.vertx.core.http.HttpServerRequest req) {
+        final Consumer<io.vertx.core.http.HttpServerRequest> override = customChatHandler.get();
+        if (override != null) {
+            override.accept(req);
+            return;
+        }
         req.bodyHandler(body -> {
             try {
                 final JsonNode json = MAPPER.readTree(body.toString());

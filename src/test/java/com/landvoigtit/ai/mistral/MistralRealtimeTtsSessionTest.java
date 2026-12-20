@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MistralRealtimeTtsSessionTest {
@@ -296,6 +297,138 @@ class MistralRealtimeTtsSessionTest {
 
             assertTrue(speechDoneLatch.await(5, TimeUnit.SECONDS), "Expected onSpeechDone after replay failure");
             assertEquals(2, flushesReceived.get(), "Expected original attempt plus at most one replay");
+        }
+    }
+
+    @Test
+    void testServerErrorEventClearsInflightTurnReportsErrorAndNotifiesSpeechDone() throws Exception {
+        final CountDownLatch speechDoneLatch = new CountDownLatch(1);
+        final List<String> reportedStages = new CopyOnWriteArrayList<>();
+
+        socketBehavior = (ws, connNum) -> {
+            ws.writeTextMessage("""
+                    {"type":"session.created","session":{}}""");
+            ws.textMessageHandler(msg -> {
+                final String type = extractType(msg);
+                switch (type) {
+                    case "session.update" -> ws.writeTextMessage("""
+                            {"type":"session.updated","session":{}}""");
+                    case "input_text.flush" -> {
+                        emitAudioDeltaOnly(ws);
+                        ws.writeTextMessage("""
+                                {"type":"error","error":{"message":"synthesis interrupted"}}""");
+                    }
+                    default -> {}
+                }
+            });
+        };
+
+        try (MistralRealtimeTtsSession session = new MistralRealtimeTtsSession(
+                "tts-server-error-test",
+                wsClient,
+                createMistralConfig(serverPort),
+                "test-key",
+                pcm -> {},
+                speechDoneLatch::countDown,
+                (stage, detail) -> reportedStages.add(stage)
+        )) {
+            session.connect();
+            session.appendText("Halber Satz");
+            session.flushTurn();
+
+            assertTrue(speechDoneLatch.await(5, TimeUnit.SECONDS),
+                    "Expected onSpeechDone after TTS server error so isAiSpeaking never gets stuck");
+            assertFalse(session.hasActiveTurn(), "In-flight turn should be cleared after TTS server error");
+            assertEquals(List.of("tts_server_error"), reportedStages);
+        }
+    }
+
+    @Test
+    void testFlushTurnWithoutActiveTextNotifiesSpeechDoneImmediately() throws Exception {
+        final CountDownLatch readyLatch = new CountDownLatch(1);
+        final CountDownLatch speechDoneLatch = new CountDownLatch(1);
+        final AtomicInteger flushesSent = new AtomicInteger();
+
+        socketBehavior = (ws, connNum) -> {
+            ws.writeTextMessage("""
+                    {"type":"session.created","session":{}}""");
+            ws.textMessageHandler(msg -> {
+                final String type = extractType(msg);
+                switch (type) {
+                    case "session.update" -> {
+                        ws.writeTextMessage("""
+                                {"type":"session.updated","session":{}}""");
+                        readyLatch.countDown();
+                    }
+                    case "input_text.flush" -> flushesSent.incrementAndGet();
+                    default -> {}
+                }
+            });
+        };
+
+        try (MistralRealtimeTtsSession session = new MistralRealtimeTtsSession(
+                "tts-empty-flush-test",
+                wsClient,
+                createMistralConfig(serverPort),
+                "test-key",
+                pcm -> {},
+                speechDoneLatch::countDown
+        )) {
+            session.connect();
+            assertTrue(readyLatch.await(5, TimeUnit.SECONDS));
+
+            session.flushTurn();
+
+            assertTrue(speechDoneLatch.await(2, TimeUnit.SECONDS),
+                    "Empty flushTurn must notify onSpeechDone immediately instead of hanging");
+            assertEquals(0, flushesSent.get(), "Empty flushTurn must not send input_text.flush to server");
+        }
+    }
+
+    @Test
+    void testAbortInflightTurnRotatesOnlyWhenTurnIsActive() throws Exception {
+        final CountDownLatch conn1Ready = new CountDownLatch(1);
+        final CountDownLatch conn2Ready = new CountDownLatch(1);
+
+        socketBehavior = (ws, connNum) -> {
+            ws.writeTextMessage("""
+                    {"type":"session.created","session":{}}""");
+            ws.textMessageHandler(msg -> {
+                if ("session.update".equals(extractType(msg))) {
+                    ws.writeTextMessage("""
+                            {"type":"session.updated","session":{}}""");
+                    if (connNum == 1) {
+                        conn1Ready.countDown();
+                    } else if (connNum == 2) {
+                        conn2Ready.countDown();
+                    }
+                }
+            });
+        };
+
+        try (MistralRealtimeTtsSession session = new MistralRealtimeTtsSession(
+                "tts-abort-test",
+                wsClient,
+                createMistralConfig(serverPort),
+                "test-key",
+                pcm -> {},
+                () -> {}
+        )) {
+            session.connect();
+            assertTrue(conn1Ready.await(5, TimeUnit.SECONDS));
+
+            // Idle abort must not tear down a healthy socket
+            session.abortInflightTurn();
+            assertEquals(1, connectionCount.get(), "Idle abortInflightTurn should not reconnect socket");
+
+            // Active partial turn abort must rotate socket and clear active turn state
+            session.appendText("Ungeflushter Anfang ");
+            assertTrue(session.hasActiveTurn());
+            session.abortInflightTurn();
+
+            assertTrue(conn2Ready.await(5, TimeUnit.SECONDS), "Active abortInflightTurn should rotate TTS socket");
+            assertFalse(session.hasActiveTurn(), "Active turn should be cleared after abortInflightTurn");
+            assertEquals(2, connectionCount.get());
         }
     }
 
