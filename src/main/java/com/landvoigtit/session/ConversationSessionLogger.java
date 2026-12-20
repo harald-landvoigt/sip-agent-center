@@ -126,6 +126,8 @@ public class ConversationSessionLogger {
 
         default void logBargeInPrompt(final String promptText) {}
 
+        default void logPipelineError(final long turnId, final String stage, final String detail) {}
+
         void logCallEnded(long durationMs);
 
         static SessionLogHandle noop() {
@@ -247,6 +249,17 @@ public class ConversationSessionLogger {
         public void logBargeInPrompt(final String promptText) {
             final ObjectNode event = baseEvent("barge_in_prompt");
             event.put("text", promptText);
+            submitAsync(event);
+        }
+
+        @Override
+        public void logPipelineError(final long turnId, final String stage, final String detail) {
+            final ObjectNode event = baseEvent("pipeline_error");
+            if (turnId >= 0L) {
+                event.put("turnId", turnId);
+            }
+            event.put("stage", stage != null ? stage : "unknown");
+            event.put("detail", detail != null ? detail : "");
             submitAsync(event);
         }
 

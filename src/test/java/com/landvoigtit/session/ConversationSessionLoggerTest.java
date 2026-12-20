@@ -46,6 +46,7 @@ class ConversationSessionLoggerTest {
         handle.logAssistantReply(1L, "Montag bis Donnerstag ab acht Uhr.", 420L);
         handle.logBargeIn(2L);
         handle.logBargeInPrompt("Entschuldigung, wollten Sie etwas sagen?");
+        handle.logPipelineError(2L, "llm_stream_error", "Mistral Chat HTTP 503");
         handle.logCallEnded(5000L);
         logger.shutdown();
 
@@ -57,10 +58,16 @@ class ConversationSessionLoggerTest {
         assertTrue(files.get(0).getFileName().toString().endsWith("_call-42_192.168.1.38.jsonl"));
 
         final List<String> lines = Files.readAllLines(files.get(0), StandardCharsets.UTF_8);
-        assertEquals(8, lines.size());
+        assertEquals(9, lines.size());
         final JsonNode bargeInPromptEvent = MAPPER.readTree(lines.get(6));
         assertEquals("barge_in_prompt", bargeInPromptEvent.path("event").asString());
         assertEquals("Entschuldigung, wollten Sie etwas sagen?", bargeInPromptEvent.path("text").asString());
+
+        final JsonNode pipelineErrorEvent = MAPPER.readTree(lines.get(7));
+        assertEquals("pipeline_error", pipelineErrorEvent.path("event").asString());
+        assertEquals(2L, pipelineErrorEvent.path("turnId").asLong());
+        assertEquals("llm_stream_error", pipelineErrorEvent.path("stage").asString());
+        assertEquals("Mistral Chat HTTP 503", pipelineErrorEvent.path("detail").asString());
 
         final JsonNode ragEvent = MAPPER.readTree(lines.get(3));
         assertEquals("rag_retrieval", ragEvent.path("event").asString());

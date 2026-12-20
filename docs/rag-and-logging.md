@@ -88,10 +88,11 @@ When `voice.session-log.enabled=true`, `ConversationSessionLogger` writes one `<
 {"timestamp":"2026-11-30T11:05:05.824Z","callId":"call-123","event":"assistant_reply","turnId":1,"elapsedMs":412,"text":"..."}
 {"timestamp":"2026-11-30T11:05:08.200Z","callId":"call-123","event":"barge_in","cancelledTurnId":1}
 {"timestamp":"2026-11-30T11:05:09.050Z","callId":"call-123","event":"barge_in_prompt","text":"Entschuldigung, wollten Sie etwas sagen?"}
+{"timestamp":"2026-11-30T11:05:10.000Z","callId":"call-123","event":"pipeline_error","turnId":2,"stage":"llm_stream_error","detail":"Mistral Chat HTTP 503: upstream unavailable"}
 {"timestamp":"2026-11-30T11:05:12.000Z","callId":"call-123","event":"call_ended","durationMs":10877}
 ```
 
-> **Note:** `barge_in_prompt` is only emitted when a barge-in produces no valid caller speech (noise below `min-speech-ms`, blank/punctuation-only STT output, or STT error) and `voice.ai.barge-in-prompt-message` is non-blank.
+> **Note:** `barge_in_prompt` is only emitted when a barge-in produces no valid caller speech (noise below `min-speech-ms`, blank/punctuation-only STT output, or STT error) and `voice.ai.barge-in-prompt-message` is non-blank. `pipeline_error` records upstream STT, LLM stream, or active-turn TTS errors/disconnects so mid-sentence failures remain diagnosable even after container restarts.
 
 ---
 
