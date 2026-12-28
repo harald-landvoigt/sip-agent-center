@@ -46,6 +46,7 @@ class ConversationSessionLoggerTest {
         handle.logAssistantReply(1L, "Montag bis Donnerstag ab acht Uhr.", 420L);
         handle.logBargeIn(2L);
         handle.logBargeInPrompt("Entschuldigung, wollten Sie etwas sagen?");
+        handle.logTtsErrorPrompt(2L, "tts_socket_closed", "Entschuldigung, die Sprachausgabe wurde unterbrochen.");
         handle.logPipelineError(2L, "llm_stream_error", "Mistral Chat HTTP 503");
         handle.logCallEnded(5000L);
         logger.shutdown();
@@ -58,12 +59,18 @@ class ConversationSessionLoggerTest {
         assertTrue(files.get(0).getFileName().toString().endsWith("_call-42_192.168.1.38.jsonl"));
 
         final List<String> lines = Files.readAllLines(files.get(0), StandardCharsets.UTF_8);
-        assertEquals(9, lines.size());
+        assertEquals(10, lines.size());
         final JsonNode bargeInPromptEvent = MAPPER.readTree(lines.get(6));
         assertEquals("barge_in_prompt", bargeInPromptEvent.path("event").asString());
         assertEquals("Entschuldigung, wollten Sie etwas sagen?", bargeInPromptEvent.path("text").asString());
 
-        final JsonNode pipelineErrorEvent = MAPPER.readTree(lines.get(7));
+        final JsonNode ttsErrorPromptEvent = MAPPER.readTree(lines.get(7));
+        assertEquals("tts_error_prompt", ttsErrorPromptEvent.path("event").asString());
+        assertEquals(2L, ttsErrorPromptEvent.path("turnId").asLong());
+        assertEquals("tts_socket_closed", ttsErrorPromptEvent.path("stage").asString());
+        assertEquals("Entschuldigung, die Sprachausgabe wurde unterbrochen.", ttsErrorPromptEvent.path("text").asString());
+
+        final JsonNode pipelineErrorEvent = MAPPER.readTree(lines.get(8));
         assertEquals("pipeline_error", pipelineErrorEvent.path("event").asString());
         assertEquals(2L, pipelineErrorEvent.path("turnId").asLong());
         assertEquals("llm_stream_error", pipelineErrorEvent.path("stage").asString());

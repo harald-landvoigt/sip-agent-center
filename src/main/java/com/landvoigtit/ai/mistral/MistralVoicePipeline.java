@@ -37,6 +37,7 @@ public final class MistralVoicePipeline implements AiVoiceSession {
     private static final int MAX_WS_FRAME_SIZE_BYTES = 4 * 1024 * 1024;
     private static final int MAX_WS_MESSAGE_SIZE_BYTES = 8 * 1024 * 1024;
     private static final int MAX_CONSECUTIVE_BARGE_IN_PROMPTS = 1;
+    private static final int MAX_CONSECUTIVE_TTS_ERROR_PROMPTS = 1;
 
     private final Vertx vertx;
     private final VoiceGatewayConfig config;
@@ -45,6 +46,7 @@ public final class MistralVoicePipeline implements AiVoiceSession {
     private final Deque<ChatMessage> conversationHistory = new ArrayDeque<>();
     private final AtomicLong turnCounter = new AtomicLong(0L);
     private final AtomicInteger consecutiveBargeInPrompts = new AtomicInteger(0);
+    private final AtomicInteger consecutiveTtsErrorPrompts = new AtomicInteger(0);
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final Object turnLock = new Object();
 
@@ -113,7 +115,8 @@ public final class MistralVoicePipeline implements AiVoiceSession {
                 apiKey,
                 this::onSynthesizedAudio,
                 this::onTtsTurnDone,
-                this::onTtsError
+                this::onTtsError,
+                this::onTtsTurnInterrupted
         );
 
         prewarmStandbyStt();
@@ -338,6 +341,7 @@ public final class MistralVoicePipeline implements AiVoiceSession {
             return;
         }
         consecutiveBargeInPrompts.set(0);
+        consecutiveTtsErrorPrompts.set(0);
         final String cleanTranscript = transcript.trim();
         LOG.infof("[%s] Caller transcript (turn %d): %s", callSession.getCallId(), turnId, cleanTranscript);
         sessionLog.logCallerTranscript(turnId, cleanTranscript);
@@ -563,6 +567,49 @@ public final class MistralVoicePipeline implements AiVoiceSession {
             return;
         }
         sessionLog.logPipelineError(turnCounter.get(), stage, detail);
+    }
+
+    private void onTtsTurnInterrupted(final String stage, final String detail) {
+        if (closed.get() || callSession == null || !callSession.isActive()) {
+            return;
+        }
+        final MistralChatStreamClient.ActiveStream streamToCancel;
+        final long interruptedTurnId;
+        synchronized (turnLock) {
+            streamToCancel = activeLlmStream;
+            activeLlmStream = null;
+            interruptedTurnId = turnCounter.getAndIncrement();
+            callSession.setAiSpeaking(false);
+        }
+        cancelStreamQuietly(streamToCancel);
+        playTtsErrorPrompt(interruptedTurnId, stage);
+    }
+
+    private void playTtsErrorPrompt(final long interruptedTurnId, final String stage) {
+        if (closed.get() || callSession == null || !callSession.isActive() || recording || ttsSession == null) {
+            return;
+        }
+        final String prompt = config.ai().ttsErrorPromptMessage();
+        if (prompt == null || prompt.isBlank()) {
+            return;
+        }
+        if (consecutiveTtsErrorPrompts.incrementAndGet() > MAX_CONSECUTIVE_TTS_ERROR_PROMPTS) {
+            LOG.infof("[%s] Suppressing repeated TTS error fallback prompt (stage=%s)",
+                    callSession.getCallId(), stage);
+            return;
+        }
+        final String trimmed = prompt.trim();
+        synchronized (turnLock) {
+            if (closed.get() || !callSession.isActive() || recording || ttsSession == null) {
+                return;
+            }
+            LOG.infof("[%s] TTS turn interrupted (%s); speaking fallback prompt: %s",
+                    callSession.getCallId(), stage, trimmed);
+            sessionLog.logTtsErrorPrompt(interruptedTurnId, stage, trimmed);
+            callSession.setAiSpeaking(true);
+            ttsSession.appendText(trimmed);
+            ttsSession.flushTurn();
+        }
     }
 
     private List<ChatMessage> buildChatRequestMessages(

@@ -68,7 +68,8 @@ public class CallStatusResource {
                 "activeCalls", sessionManager.getActiveCallCount(),
                 "availableRtpPorts", rtpPortPool.getAvailablePortCount(),
                 "aiProvider", config.ai().provider(),
-                "preferredCodec", config.audio().preferredCodec()
+                "preferredCodec", config.audio().preferredCodec(),
+                "bargeInEnabled", config.audio().bargeInEnabled()
         );
     }
 

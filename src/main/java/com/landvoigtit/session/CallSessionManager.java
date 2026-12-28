@@ -81,6 +81,7 @@ public class CallSessionManager {
         );
 
         rtpSession.start().thenAccept(v -> {
+            final boolean bargeInEnabled = config.audio().bargeInEnabled();
             final CallSession session = new CallSession(
                     callId,
                     from,
@@ -89,7 +90,8 @@ public class CallSessionManager {
                     negotiatedPayloadType,
                     rtpSession,
                     rtpPortPool,
-                    vad
+                    vad,
+                    bargeInEnabled
             );
             sessionRef[0] = session;
 
@@ -98,7 +100,8 @@ public class CallSessionManager {
             session.setAiSession(aiSession);
 
             activeSessions.put(callId, session);
-            LOG.infof("[%s] Created call session with RTP port %d, codec PT %d", callId, localRtpPort, negotiatedPayloadType);
+            LOG.infof("[%s] Created call session with RTP port %d, codec PT %d, bargeInEnabled=%s",
+                    callId, localRtpPort, negotiatedPayloadType, bargeInEnabled);
 
             // Start AI Session
             try {

@@ -54,6 +54,9 @@ public interface VoiceGatewayConfig {
         @WithDefault("600")
         int vadSilenceMs();
 
+        @WithDefault("true")
+        boolean bargeInEnabled();
+
         @WithDefault("1200.0")
         double bargeInRmsThreshold();
 
@@ -76,6 +79,9 @@ public interface VoiceGatewayConfig {
 
         @WithDefault("Entschuldigung, wollten Sie etwas sagen?")
         String bargeInPromptMessage();
+
+        @WithDefault("Entschuldigung, die Sprachausgabe wurde unterbrochen. Bitte wiederholen Sie Ihre Frage.")
+        String ttsErrorPromptMessage();
 
         @WithDefault("de")
         String language();
