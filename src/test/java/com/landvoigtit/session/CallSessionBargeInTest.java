@@ -89,6 +89,51 @@ class CallSessionBargeInTest {
         assertEquals(VadState.SPEECH_ENDED, ai.receivedStates.get(ai.receivedStates.size() - 1));
     }
 
+    @Test
+    void testDisabledBargeInIgnoresLoudSpeechDuringAiPlaybackAndResumesNormalVad() {
+        final VoiceActivityDetector vad = new VoiceActivityDetector(350.0, 60, 20, 1200.0, 100);
+        final CallSession session = new CallSession(
+                "barge-in-disabled-call", "sip:caller@test", "sip:agent@test", "tag-3", 8, null, null, vad, false
+        );
+        final RecordingAiSession ai = new RecordingAiSession();
+        session.setAiSession(ai);
+        session.setAiSpeaking(true);
+
+        final byte[] silenceG711 = encodeAlawConstant((short) 0);
+        final byte[] loudG711 = encodeAlawConstant((short) 3000);
+
+        for (int i = 0; i < 10; i++) {
+            session.onInboundRtpAudio(loudG711);
+        }
+
+        assertFalse(session.isBargeInEnabled(), "Session should report barge-in disabled");
+        assertEquals(0, ai.bargeInCount.get(), "Disabled barge-in must never fire callback");
+        assertTrue(ai.receivedStates.isEmpty(), "Inbound audio during AI playback must be dropped when barge-in is disabled");
+        assertTrue(session.isAiSpeaking(), "AI should still be marked as speaking");
+
+        // Once AI finishes speaking, idle VAD must resume cleanly
+        session.setAiSpeaking(false);
+        for (int i = 0; i < 3; i++) {
+            session.onInboundRtpAudio(loudG711);
+        }
+        for (int i = 0; i < 3; i++) {
+            session.onInboundRtpAudio(silenceG711);
+        }
+
+        assertEquals(
+                List.of(
+                        VadState.SILENCE,
+                        VadState.SPEECH_STARTED,
+                        VadState.SPEECH_ACTIVE,
+                        VadState.SPEECH_ACTIVE,
+                        VadState.SPEECH_ACTIVE,
+                        VadState.SPEECH_ENDED
+                ),
+                ai.receivedStates,
+                "Normal idle VAD should resume cleanly after AI playback ends"
+        );
+    }
+
     private static byte[] encodeAlawConstant(final short sampleValue) {
         final short[] pcm = new short[160];
         Arrays.fill(pcm, sampleValue);

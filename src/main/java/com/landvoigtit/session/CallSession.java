@@ -33,6 +33,7 @@ public class CallSession implements AutoCloseable {
     private final RtpEndpointSession rtpSession;
     private final RtpPortPool rtpPortPool;
     private final VoiceActivityDetector vad;
+    private final boolean bargeInEnabled;
     private final List<BufferedAudioFrame> bargeInCandidateFrames = new ArrayList<>();
     private AiVoiceSession aiSession;
 
@@ -49,6 +50,19 @@ public class CallSession implements AutoCloseable {
             final RtpEndpointSession rtpSession,
             final RtpPortPool rtpPortPool,
             final VoiceActivityDetector vad) {
+        this(callId, from, to, localTag, payloadType, rtpSession, rtpPortPool, vad, true);
+    }
+
+    public CallSession(
+            final String callId,
+            final String from,
+            final String to,
+            final String localTag,
+            final int payloadType,
+            final RtpEndpointSession rtpSession,
+            final RtpPortPool rtpPortPool,
+            final VoiceActivityDetector vad,
+            final boolean bargeInEnabled) {
         this.callId = callId;
         this.from = from;
         this.to = to;
@@ -57,6 +71,7 @@ public class CallSession implements AutoCloseable {
         this.rtpSession = rtpSession;
         this.rtpPortPool = rtpPortPool;
         this.vad = vad;
+        this.bargeInEnabled = bargeInEnabled;
         this.startTimeMs = System.currentTimeMillis();
     }
 
@@ -72,13 +87,16 @@ public class CallSession implements AutoCloseable {
             return;
         }
 
-        final short[] pcm16 = decodeG711ToPcm(g711Payload);
         if (isAiPlaybackActive()) {
             if (!wasAiPlaybackActive) {
                 vad.reset();
                 bargeInCandidateFrames.clear();
                 wasAiPlaybackActive = true;
             }
+            if (!bargeInEnabled) {
+                return;
+            }
+            final short[] pcm16 = decodeG711ToPcm(g711Payload);
             processFrameDuringAiPlayback(g711Payload, pcm16);
             return;
         }
@@ -89,6 +107,7 @@ public class CallSession implements AutoCloseable {
             wasAiPlaybackActive = false;
         }
 
+        final short[] pcm16 = decodeG711ToPcm(g711Payload);
         final VadState vadState = vad.processFrame(pcm16);
         if (aiSession != null) {
             aiSession.onCallerAudio(g711Payload, pcm16, vadState);
@@ -201,4 +220,5 @@ public class CallSession implements AutoCloseable {
     public boolean isActive() { return active.get(); }
     public RtpEndpointSession getRtpSession() { return rtpSession; }
     public VoiceActivityDetector getVad() { return vad; }
+    public boolean isBargeInEnabled() { return bargeInEnabled; }
 }

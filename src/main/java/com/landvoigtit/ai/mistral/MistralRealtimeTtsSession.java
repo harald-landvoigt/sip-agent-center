@@ -30,6 +30,7 @@ public final class MistralRealtimeTtsSession implements AutoCloseable {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final int TELEPHONY_SAMPLE_RATE = 8000;
     private static final int MAX_CONSECUTIVE_RECONNECTS = 3;
+    private static final int POLICY_BLOCKED_CLOSE_CODE = 4403;
 
     private record CloseOutcome(
             boolean shouldHandle,
@@ -52,6 +53,7 @@ public final class MistralRealtimeTtsSession implements AutoCloseable {
     private final Consumer<short[]> onAudio8k;
     private final Runnable onSpeechDone;
     private final BiConsumer<String, String> onError;
+    private final BiConsumer<String, String> onTurnInterrupted;
     private final LittleEndianFloat32PcmStreamDecoder pcmDecoder;
 
     private final Object stateLock = new Object();
@@ -75,7 +77,7 @@ public final class MistralRealtimeTtsSession implements AutoCloseable {
             final String apiKey,
             final Consumer<short[]> onAudio8k,
             final Runnable onSpeechDone) {
-        this(callId, webSocketClient, config, apiKey, onAudio8k, onSpeechDone, (stage, detail) -> {});
+        this(callId, webSocketClient, config, apiKey, onAudio8k, onSpeechDone, (stage, detail) -> {}, (stage, detail) -> {});
     }
 
     public MistralRealtimeTtsSession(
@@ -86,6 +88,18 @@ public final class MistralRealtimeTtsSession implements AutoCloseable {
             final Consumer<short[]> onAudio8k,
             final Runnable onSpeechDone,
             final BiConsumer<String, String> onError) {
+        this(callId, webSocketClient, config, apiKey, onAudio8k, onSpeechDone, onError, (stage, detail) -> {});
+    }
+
+    public MistralRealtimeTtsSession(
+            final String callId,
+            final WebSocketClient webSocketClient,
+            final VoiceGatewayConfig.MistralConfig config,
+            final String apiKey,
+            final Consumer<short[]> onAudio8k,
+            final Runnable onSpeechDone,
+            final BiConsumer<String, String> onError,
+            final BiConsumer<String, String> onTurnInterrupted) {
         this.callId = callId;
         this.webSocketClient = webSocketClient;
         this.config = config;
@@ -93,6 +107,7 @@ public final class MistralRealtimeTtsSession implements AutoCloseable {
         this.onAudio8k = onAudio8k;
         this.onSpeechDone = onSpeechDone;
         this.onError = (onError != null) ? onError : (stage, detail) -> {};
+        this.onTurnInterrupted = (onTurnInterrupted != null) ? onTurnInterrupted : (stage, detail) -> {};
         this.pcmDecoder = new LittleEndianFloat32PcmStreamDecoder(config.ttsSampleRate(), TELEPHONY_SAMPLE_RATE);
     }
 
@@ -284,7 +299,7 @@ public final class MistralRealtimeTtsSession implements AutoCloseable {
     private void handleSocketClosed(final WebSocket socket, final long socketGeneration) {
         final Short closeCode = socket.closeStatusCode();
         final String closeReason = socket.closeReason();
-        final CloseOutcome outcome = transitionOnUnexpectedClose(socketGeneration);
+        final CloseOutcome outcome = transitionOnUnexpectedClose(socketGeneration, closeCode);
         if (!outcome.shouldHandle()) {
             return;
         }
@@ -300,27 +315,30 @@ public final class MistralRealtimeTtsSession implements AutoCloseable {
                 outcome.replayTurn(),
                 outcome.reconnectGeneration() > 0L
         );
+        final String detail = String.format(
+                "code=%s, reason=%s, audioChunks=%d, inflightChars=%d, flushed=%s, replaying=%s",
+                closeCode,
+                (closeReason == null || closeReason.isBlank()) ? "<none>" : closeReason,
+                outcome.audioChunks(),
+                outcome.inflightChars(),
+                outcome.wasFlushed(),
+                outcome.replayTurn()
+        );
         if (outcome.audioChunks() > 0 || outcome.inflightChars() > 0) {
-            final String detail = String.format(
-                    "code=%s, reason=%s, audioChunks=%d, inflightChars=%d, flushed=%s, replaying=%s",
-                    closeCode,
-                    (closeReason == null || closeReason.isBlank()) ? "<none>" : closeReason,
-                    outcome.audioChunks(),
-                    outcome.inflightChars(),
-                    outcome.wasFlushed(),
-                    outcome.replayTurn()
-            );
             onError.accept("tts_socket_closed", detail);
-        }
-        if (outcome.notifySpeechDone()) {
-            onSpeechDone.run();
         }
         if (outcome.reconnectGeneration() > 0L) {
             openSocket(outcome.reconnectGeneration());
         }
+        if (outcome.notifySpeechDone()) {
+            onSpeechDone.run();
+            if (outcome.reconnectGeneration() > 0L) {
+                onTurnInterrupted.accept("tts_socket_closed", detail);
+            }
+        }
     }
 
-    private CloseOutcome transitionOnUnexpectedClose(final long socketGeneration) {
+    private CloseOutcome transitionOnUnexpectedClose(final long socketGeneration, final Short closeCode) {
         synchronized (stateLock) {
             if (closed || activeGeneration != socketGeneration) {
                 return CloseOutcome.ignored();
@@ -336,8 +354,13 @@ public final class MistralRealtimeTtsSession implements AutoCloseable {
             pcmDecoder.reset();
 
             final long nextGeneration = ++activeGeneration;
+            final boolean policyBlocked = closeCode != null && closeCode == POLICY_BLOCKED_CLOSE_CODE;
             final boolean canReconnect = consecutiveReconnects < MAX_CONSECUTIVE_RECONNECTS;
-            final boolean replayTurn = canReconnect && inflightChars > 0 && audioChunks == 0 && !turnReplayAttempted;
+            final boolean replayTurn = canReconnect
+                    && !policyBlocked
+                    && inflightChars > 0
+                    && audioChunks == 0
+                    && !turnReplayAttempted;
 
             if (replayTurn) {
                 prepareTurnReplayLocked(wasFlushed);
@@ -471,6 +494,7 @@ public final class MistralRealtimeTtsSession implements AutoCloseable {
         onError.accept("tts_server_error", detail);
         if (notifySpeechDone) {
             onSpeechDone.run();
+            onTurnInterrupted.accept("tts_server_error", detail);
         }
     }
 

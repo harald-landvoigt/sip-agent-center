@@ -126,6 +126,8 @@ public class ConversationSessionLogger {
 
         default void logBargeInPrompt(final String promptText) {}
 
+        default void logTtsErrorPrompt(final long turnId, final String stage, final String promptText) {}
+
         default void logPipelineError(final long turnId, final String stage, final String detail) {}
 
         void logCallEnded(long durationMs);
@@ -249,6 +251,17 @@ public class ConversationSessionLogger {
         public void logBargeInPrompt(final String promptText) {
             final ObjectNode event = baseEvent("barge_in_prompt");
             event.put("text", promptText);
+            submitAsync(event);
+        }
+
+        @Override
+        public void logTtsErrorPrompt(final long turnId, final String stage, final String promptText) {
+            final ObjectNode event = baseEvent("tts_error_prompt");
+            if (turnId >= 0L) {
+                event.put("turnId", turnId);
+            }
+            event.put("stage", stage != null ? stage : "unknown");
+            event.put("text", promptText != null ? promptText : "");
             submitAsync(event);
         }
 

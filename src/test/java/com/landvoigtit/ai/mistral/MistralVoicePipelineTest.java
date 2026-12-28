@@ -42,6 +42,8 @@ class MistralVoicePipelineTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String STATIC_CONTEXT = "Unsere Firma heisst Landvoigt IT in Wien.";
     private static final String BARGE_IN_PROMPT = "Entschuldigung, wollten Sie etwas sagen?";
+    private static final String TTS_ERROR_PROMPT =
+            "Entschuldigung, die Sprachausgabe wurde unterbrochen. Bitte wiederholen Sie Ihre Frage.";
 
     private Vertx vertx;
     private HttpServer mockServer;
@@ -54,12 +56,14 @@ class MistralVoicePipelineTest {
     private final AtomicReference<String> capturedSystemPrompt = new AtomicReference<>();
     private final AtomicReference<String> mockSttTranscript = new AtomicReference<>("Wo befinden Sie sich?");
     private final AtomicReference<Consumer<io.vertx.core.http.HttpServerRequest>> customChatHandler = new AtomicReference<>();
+    private final AtomicReference<Consumer<ServerWebSocket>> customTtsFlushHandler = new AtomicReference<>();
     private final List<String> synthesizedTexts = new CopyOnWriteArrayList<>();
     private final AtomicInteger sttAudioChunksReceived = new AtomicInteger();
 
     private CountDownLatch greetingSynthesizedLatch;
     private CountDownLatch replySynthesizedLatch;
     private CountDownLatch bargeInPromptSynthesizedLatch;
+    private CountDownLatch ttsErrorPromptSynthesizedLatch;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -67,8 +71,10 @@ class MistralVoicePipelineTest {
         greetingSynthesizedLatch = new CountDownLatch(1);
         replySynthesizedLatch = new CountDownLatch(1);
         bargeInPromptSynthesizedLatch = new CountDownLatch(1);
+        ttsErrorPromptSynthesizedLatch = new CountDownLatch(1);
         mockSttTranscript.set("Wo befinden Sie sich?");
         customChatHandler.set(null);
+        customTtsFlushHandler.set(null);
 
         final HttpServerOptions serverOptions = new HttpServerOptions()
                 .setMaxWebSocketFrameSize(4 * 1024 * 1024)
@@ -516,6 +522,135 @@ class MistralVoicePipelineTest {
         assertTrue(logContent.contains("\"stage\":\"llm_stream_error\""));
     }
 
+    @Test
+    void testMidTurnTtsGuardrail4403SpeaksFallbackPromptOnceAndKeepsCallHealthy(@TempDir final Path sessionLogDir)
+            throws Exception {
+        final AtomicInteger nonGreetingFlushes = new AtomicInteger();
+        customTtsFlushHandler.set(ws -> {
+            final int count = nonGreetingFlushes.incrementAndGet();
+            if (count == 1) {
+                emitPartialAudioDelta(ws);
+                ws.close((short) 4403, "Request blocked by guardrail policy");
+            } else {
+                emitMockPcmAudio(ws);
+            }
+        });
+
+        final VoiceGatewayConfig config = createTestConfig(serverPort, false, null, sessionLogDir.toString());
+        final ConversationSessionLogger sessionLogger = new ConversationSessionLogger(config);
+        final RtpPortPool portPool = new RtpPortPool();
+        final RtpEndpointSession rtpSession = new RtpEndpointSession(
+                "mistral-tts-4403-call", vertx, 18060, "127.0.0.1", 18062, 8, payload -> {}
+        );
+        rtpSession.start().get(5, TimeUnit.SECONDS);
+
+        final CallSession callSession = new CallSession(
+                "mistral-tts-4403-call",
+                "sip:caller@test",
+                "sip:agent@test",
+                "local-tag",
+                8,
+                rtpSession,
+                portPool,
+                new VoiceActivityDetector(350.0, 600, 20)
+        );
+
+        final MistralVoicePipeline pipeline = new MistralVoicePipeline(
+                vertx,
+                config,
+                null,
+                sessionLogger.openSession(callSession.getCallId())
+        );
+        callSession.setAiSession(pipeline);
+
+        try {
+            pipeline.start(callSession);
+            assertTrue(greetingSynthesizedLatch.await(5, TimeUnit.SECONDS));
+            assertTrue(awaitCondition(() -> !callSession.isAiSpeaking(), 2000));
+
+            final byte[] dummyG711 = new byte[160];
+            final short[] voiceFrame = new short[160];
+            java.util.Arrays.fill(voiceFrame, (short) 2000);
+
+            // Turn 1 hits 4403 mid-sentence -> fallback prompt is spoken on reconnected TTS socket
+            sendUtterance(pipeline, dummyG711, voiceFrame, 15);
+            assertTrue(ttsErrorPromptSynthesizedLatch.await(5, TimeUnit.SECONDS),
+                    "Expected TTS error fallback prompt to be synthesized after 4403 disconnect");
+            assertEquals(1L, synthesizedTexts.stream().filter(t -> t.contains(TTS_ERROR_PROMPT)).count());
+            assertTrue(awaitCondition(() -> !callSession.isAiSpeaking(), 3000),
+                    "isAiSpeaking must return to false after fallback prompt finishes");
+
+            // Turn 2 succeeds cleanly after recovery
+            replySynthesizedLatch = new CountDownLatch(1);
+            sendUtterance(pipeline, dummyG711, voiceFrame, 15);
+            assertTrue(replySynthesizedLatch.await(5, TimeUnit.SECONDS),
+                    "Follow-up turn should succeed after TTS 4403 recovery");
+        } finally {
+            callSession.close();
+            sessionLogger.shutdown();
+        }
+
+        final List<Path> logFiles;
+        try (var stream = Files.list(sessionLogDir)) {
+            logFiles = stream.toList();
+        }
+        assertEquals(1, logFiles.size());
+        final String logContent = Files.readString(logFiles.get(0), StandardCharsets.UTF_8);
+        assertTrue(logContent.contains("\"event\":\"pipeline_error\""), "Expected pipeline_error event in session log");
+        assertTrue(logContent.contains("\"stage\":\"tts_socket_closed\""));
+        assertTrue(logContent.contains("\"event\":\"tts_error_prompt\""), "Expected tts_error_prompt event in session log");
+    }
+
+    @Test
+    void testRepeatedTtsGuardrail4403CapsFallbackPromptToOne() throws Exception {
+        customTtsFlushHandler.set(ws -> {
+            emitPartialAudioDelta(ws);
+            ws.close((short) 4403, "Request blocked by guardrail policy");
+        });
+
+        final VoiceGatewayConfig config = createTestConfig(serverPort);
+        final RtpPortPool portPool = new RtpPortPool();
+        final RtpEndpointSession rtpSession = new RtpEndpointSession(
+                "mistral-tts-4403-cap-call", vertx, 18070, "127.0.0.1", 18072, 8, payload -> {}
+        );
+        rtpSession.start().get(5, TimeUnit.SECONDS);
+
+        final CallSession callSession = new CallSession(
+                "mistral-tts-4403-cap-call",
+                "sip:caller@test",
+                "sip:agent@test",
+                "local-tag",
+                8,
+                rtpSession,
+                portPool,
+                new VoiceActivityDetector(350.0, 600, 20)
+        );
+
+        final MistralVoicePipeline pipeline = new MistralVoicePipeline(vertx, config);
+        callSession.setAiSession(pipeline);
+
+        try {
+            pipeline.start(callSession);
+            assertTrue(greetingSynthesizedLatch.await(5, TimeUnit.SECONDS));
+            assertTrue(awaitCondition(() -> !callSession.isAiSpeaking(), 2000));
+
+            final byte[] dummyG711 = new byte[160];
+            final short[] voiceFrame = new short[160];
+            java.util.Arrays.fill(voiceFrame, (short) 2000);
+
+            sendUtterance(pipeline, dummyG711, voiceFrame, 15);
+            assertTrue(ttsErrorPromptSynthesizedLatch.await(5, TimeUnit.SECONDS),
+                    "Expected initial TTS error fallback prompt");
+            Thread.sleep(200);
+            assertEquals(1L, synthesizedTexts.stream().filter(t -> t.contains(TTS_ERROR_PROMPT)).count(),
+                    "Repeated 4403 during fallback prompt must not loop indefinitely");
+            assertTrue(awaitCondition(() -> !callSession.isAiSpeaking(), 2000),
+                    "isAiSpeaking must be cleared when suppressed fallback hits 4403");
+        } finally {
+            callSession.close();
+        }
+    }
+
     private static void sendUtterance(
             final MistralVoicePipeline pipeline,
             final byte[] g711Frame,
@@ -606,13 +741,23 @@ class MistralVoicePipelineTest {
                         final String spoken = currentTurnText.toString();
                         currentTurnText.setLength(0);
                         synthesizedTexts.add(spoken);
-                        emitMockPcmAudio(ws);
                         if (spoken.contains("Guten Tag!")) {
+                            emitMockPcmAudio(ws);
                             greetingSynthesizedLatch.countDown();
-                        } else if (spoken.contains("Gerne helfe ich Ihnen weiter.")) {
-                            replySynthesizedLatch.countDown();
-                        } else if (spoken.contains(BARGE_IN_PROMPT)) {
-                            bargeInPromptSynthesizedLatch.countDown();
+                        } else {
+                            final Consumer<ServerWebSocket> flushOverride = customTtsFlushHandler.get();
+                            if (flushOverride != null) {
+                                flushOverride.accept(ws);
+                            } else {
+                                emitMockPcmAudio(ws);
+                            }
+                            if (spoken.contains("Gerne helfe ich Ihnen weiter.")) {
+                                replySynthesizedLatch.countDown();
+                            } else if (spoken.contains(BARGE_IN_PROMPT)) {
+                                bargeInPromptSynthesizedLatch.countDown();
+                            } else if (spoken.contains(TTS_ERROR_PROMPT)) {
+                                ttsErrorPromptSynthesizedLatch.countDown();
+                            }
                         }
                     }
                     default -> {}
@@ -621,6 +766,13 @@ class MistralVoicePipelineTest {
                 // Ignore malformed test frame
             }
         });
+    }
+
+    private void emitPartialAudioDelta(final ServerWebSocket ws) {
+        final float[] pcm24k = new float[960];
+        java.util.Arrays.fill(pcm24k, 0.25f);
+        final String base64Pcm = Base64.getEncoder().encodeToString(PcmCodec.floatsToLittleEndianBytes(pcm24k));
+        ws.writeTextMessage("{\"type\":\"speech.audio.delta\",\"audio_data\":\"" + base64Pcm + "\"}");
     }
 
     private void emitMockPcmAudio(final ServerWebSocket ws) {
@@ -721,6 +873,7 @@ class MistralVoicePipelineTest {
             @Override public Optional<String> additionalPrompt() { return Optional.of(STATIC_CONTEXT); }
             @Override public String greetingMessage() { return "Guten Tag! Wie kann ich Ihnen helfen?"; }
             @Override public String bargeInPromptMessage() { return BARGE_IN_PROMPT; }
+            @Override public String ttsErrorPromptMessage() { return TTS_ERROR_PROMPT; }
             @Override public String language() { return "de"; }
             @Override public int maxHistoryTurns() { return 10; }
             @Override public int minSpeechMs() { return 240; }

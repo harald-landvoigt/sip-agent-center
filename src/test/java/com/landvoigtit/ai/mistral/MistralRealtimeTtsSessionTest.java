@@ -432,6 +432,139 @@ class MistralRealtimeTtsSessionTest {
         }
     }
 
+    @Test
+    void testGuardrail4403DoesNotReplayAndInvokesTurnInterruptedAfterSpeechDone() throws Exception {
+        final List<String> conn2Texts = new CopyOnWriteArrayList<>();
+        final List<String> callbackOrder = new CopyOnWriteArrayList<>();
+        final List<String> interruptedStages = new CopyOnWriteArrayList<>();
+        final CountDownLatch interruptedLatch = new CountDownLatch(1);
+        final CountDownLatch secondConnReady = new CountDownLatch(1);
+        final CountDownLatch secondTurnDone = new CountDownLatch(1);
+        final AtomicInteger doneCounter = new AtomicInteger();
+
+        socketBehavior = (ws, connNum) -> {
+            final StringBuilder buffer = new StringBuilder();
+            ws.writeTextMessage("""
+                    {"type":"session.created","session":{}}""");
+            ws.textMessageHandler(msg -> {
+                final String type = extractType(msg);
+                switch (type) {
+                    case "session.update" -> {
+                        ws.writeTextMessage("""
+                                {"type":"session.updated","session":{}}""");
+                        if (connNum == 2) {
+                            secondConnReady.countDown();
+                        }
+                    }
+                    case "input_text.append" -> buffer.append(extractField(msg, "text"));
+                    case "input_text.flush" -> {
+                        final String turnText = buffer.toString();
+                        buffer.setLength(0);
+                        if (connNum == 1) {
+                            ws.close((short) 4403, "Request blocked by guardrail policy");
+                        } else {
+                            conn2Texts.add(turnText);
+                            emitAudioAndDone(ws);
+                        }
+                    }
+                    default -> {}
+                }
+            });
+        };
+
+        try (MistralRealtimeTtsSession session = new MistralRealtimeTtsSession(
+                "tts-guardrail-4403-test",
+                wsClient,
+                createMistralConfig(serverPort),
+                "test-key",
+                pcm -> {},
+                () -> {
+                    callbackOrder.add("speech_done");
+                    if (doneCounter.incrementAndGet() == 2) {
+                        secondTurnDone.countDown();
+                    }
+                },
+                (stage, detail) -> {},
+                (stage, detail) -> {
+                    callbackOrder.add("turn_interrupted");
+                    interruptedStages.add(stage);
+                    interruptedLatch.countDown();
+                }
+        )) {
+            session.connect();
+            session.appendText("Blockierter Text.");
+            session.flushTurn();
+
+            assertTrue(interruptedLatch.await(5, TimeUnit.SECONDS), "Expected onTurnInterrupted on 4403 close");
+            assertTrue(secondConnReady.await(5, TimeUnit.SECONDS), "Expected reconnect after 4403 close");
+            assertEquals(List.of("speech_done", "turn_interrupted"), callbackOrder,
+                    "onSpeechDone must run before onTurnInterrupted");
+            assertEquals(List.of("tts_socket_closed"), interruptedStages);
+            assertTrue(conn2Texts.isEmpty(), "4403 guardrail-blocked turn must not be replayed");
+
+            session.appendText("Nächste Antwort.");
+            session.flushTurn();
+
+            assertTrue(secondTurnDone.await(5, TimeUnit.SECONDS), "Follow-up turn should succeed after 4403 reconnect");
+            assertEquals(List.of("Nächste Antwort."), conn2Texts);
+        }
+    }
+
+    @Test
+    void testPartialAudioCloseInvokesTurnInterruptedAfterSpeechDone() throws Exception {
+        final List<String> callbackOrder = new CopyOnWriteArrayList<>();
+        final List<String> interruptedStages = new CopyOnWriteArrayList<>();
+        final CountDownLatch interruptedLatch = new CountDownLatch(1);
+        final CountDownLatch secondConnReady = new CountDownLatch(1);
+
+        socketBehavior = (ws, connNum) -> {
+            ws.writeTextMessage("""
+                    {"type":"session.created","session":{}}""");
+            ws.textMessageHandler(msg -> {
+                final String type = extractType(msg);
+                switch (type) {
+                    case "session.update" -> {
+                        ws.writeTextMessage("""
+                                {"type":"session.updated","session":{}}""");
+                        if (connNum == 2) {
+                            secondConnReady.countDown();
+                        }
+                    }
+                    case "input_text.flush" -> {
+                        emitAudioDeltaOnly(ws);
+                        ws.close((short) 4403, "Request blocked by guardrail policy");
+                    }
+                    default -> {}
+                }
+            });
+        };
+
+        try (MistralRealtimeTtsSession session = new MistralRealtimeTtsSession(
+                "tts-partial-callback-order-test",
+                wsClient,
+                createMistralConfig(serverPort),
+                "test-key",
+                pcm -> {},
+                () -> callbackOrder.add("speech_done"),
+                (stage, detail) -> {},
+                (stage, detail) -> {
+                    callbackOrder.add("turn_interrupted");
+                    interruptedStages.add(stage);
+                    interruptedLatch.countDown();
+                }
+        )) {
+            session.connect();
+            session.appendText("Abgeschnittener Satz.");
+            session.flushTurn();
+
+            assertTrue(interruptedLatch.await(5, TimeUnit.SECONDS), "Expected onTurnInterrupted on partial-audio close");
+            assertTrue(secondConnReady.await(5, TimeUnit.SECONDS), "Expected reconnect after partial-audio close");
+            assertEquals(List.of("speech_done", "turn_interrupted"), callbackOrder,
+                    "onSpeechDone must run before onTurnInterrupted");
+            assertEquals(List.of("tts_socket_closed"), interruptedStages);
+        }
+    }
+
     private static void emitAudioDeltaOnly(final ServerWebSocket ws) {
         final float[] pcm24k = new float[960];
         for (int i = 0; i < pcm24k.length; i++) {
